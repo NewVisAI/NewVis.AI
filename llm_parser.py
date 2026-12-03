@@ -52,6 +52,8 @@ Return ONLY JSON.
         prompt = f"""
 You are a senior security supervisor. Summarize the following CCTV incidents into a concise, professional report for management.
 Highlight any high-risk behaviors.
+Use ONLY the incidents listed below. Do not add incidents, people, IDs or times that are not listed.
+Quote times exactly as given (24-hour). Describe what was detected; never judge guilt or intent.
 
 Incidents:
 {incident_text}

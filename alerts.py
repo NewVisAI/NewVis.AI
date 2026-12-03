@@ -19,7 +19,8 @@ from typing import Dict, List, Optional
 import cv2
 
 import school_calendar
-from db_schema import adapt_query, connect_db, get_db_type
+from db_schema import _ensure_column, adapt_query, connect_db, get_db_type
+from evidence_integrity import sha256_file, verify_file
 
 
 def _sanitize_video_path(vp):
@@ -100,6 +101,9 @@ def init_alerts_db() -> None:
     )
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_alerts_timestamp ON alerts (timestamp)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_alerts_zone ON alerts (zone_id, camera_id)")
+    # Evidence fingerprints (evidence_integrity.py): set when the snapshot / clip is written.
+    _ensure_column(cursor, "alerts", "snapshot_sha256", "TEXT")
+    _ensure_column(cursor, "alerts", "clip_sha256", "TEXT")
 
     cursor.execute(
         f"""
@@ -270,8 +274,8 @@ def record_alert(alert: Dict, frame=None, bbox=None) -> int:
             )
             if snapshot_path:
                 cursor.execute(
-                    adapt_query("UPDATE alerts SET snapshot_path = ? WHERE id = ?"),
-                    (snapshot_path, alert_id),
+                    adapt_query("UPDATE alerts SET snapshot_path = ?, snapshot_sha256 = ? WHERE id = ?"),
+                    (snapshot_path, sha256_file(snapshot_path), alert_id),
                 )
 
         conn.commit()
@@ -320,8 +324,8 @@ def record_alert(alert: Dict, frame=None, bbox=None) -> int:
                 try:
                     with connect_db(validate_schema=False) as conn2:
                         conn2.execute(
-                            adapt_query("UPDATE alerts SET video_path = ? WHERE id = ?"),
-                            (path, _aid),
+                            adapt_query("UPDATE alerts SET video_path = ?, clip_sha256 = ? WHERE id = ?"),
+                            (path, sha256_file(path), _aid),
                         )
                         conn2.commit()
                 except Exception as e:
@@ -654,6 +658,39 @@ def get_recent_alerts(limit: int = 50) -> List[Dict]:
         }
         for row in rows
     ]
+
+
+def verify_alert_evidence(alert_id: int) -> Optional[Dict]:
+    """Recompute the SHA-256 of an alert's snapshot and recorded clip and compare with the
+    fingerprints stored when they were captured. None if the alert doesn't exist."""
+    with connect_db(validate_schema=False) as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            adapt_query(
+                "SELECT snapshot_path, snapshot_sha256, video_path, clip_sha256 FROM alerts WHERE id = ?"
+            ),
+            (alert_id,),
+        )
+        row = cursor.fetchone()
+    if row is None:
+        return None
+    snapshot_path, snapshot_sha, video_path, clip_sha = row
+    snapshot = verify_file(snapshot_path, snapshot_sha)
+    # video_path of an offline reprocess points at the user's upload, which we never fingerprinted;
+    # only clips recorded by alert_clip_recorder carry clip_sha256.
+    clip = verify_file(video_path, clip_sha) if (clip_sha or not video_path) else {"status": "not_fingerprinted"}
+    statuses = {snapshot["status"], clip["status"]}
+    if "altered" in statuses:
+        overall = "altered"
+    elif "missing" in statuses:
+        overall = "missing"
+    elif "verified" in statuses:
+        overall = "verified"
+    elif statuses == {"absent"}:
+        overall = "no_evidence"
+    else:
+        overall = "not_fingerprinted"
+    return {"alert_id": alert_id, "overall": overall, "snapshot": snapshot, "clip": clip}
 
 
 def get_alert_by_id(alert_id: int) -> Optional[Dict]:
