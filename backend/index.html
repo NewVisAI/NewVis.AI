@@ -2381,9 +2381,14 @@ async function runSearch(q) {
     $('search-title').innerText = `Results (${d.results_count})`;
     const intentBits = Object.entries(d.intent || {}).filter(([, v]) => v != null && v !== false)
       .map(([k, v]) => `${k}: ${v === true ? 'yes' : v}`).join(' · ');
-    $('search-intent').innerText = intentBits ? `parsed intent → ${intentBits}` : '';
+    const ans = d.answer && d.answer.text ? d.answer.text : '';
+    const cites = (d.results || []).map(r => r.cite_id || '');
+    $('search-intent').innerText = [ans, intentBits ? `parsed intent → ${intentBits}` : ''].filter(Boolean).join('\n');
+    if (d.answer && d.answer.not_applied && d.answer.not_applied.length) {
+      toast('Part of your question was not applied', `Not filtered by ${d.answer.not_applied.join(' or ')}. Check the time on each result.`, 'warn');
+    }
     el.innerHTML = State.clips.length
-      ? State.clips.map((r, i) => resultCardHTML(r, i)).join('')
+      ? State.clips.map((r, i) => (cites[i] ? `<div class="mono" style="font-size:11px;opacity:.7;margin:6px 0 -4px">[${esc(cites[i])}]</div>` : '') + resultCardHTML(r, i)).join('')
       : '<div class="empty">No matching events. Try a different phrase or empty search for everything.</div>';
   } catch (e) { el.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }

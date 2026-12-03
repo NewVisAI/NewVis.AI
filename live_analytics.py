@@ -471,6 +471,8 @@ class _LiveWorker:
         reset_runtime_state()
         reset_running_state()
         reset_fall_state()
+        from item_handling import reset_item_handling_state
+        reset_item_handling_state()
 
         camera_state = None
         last_run = 0.0

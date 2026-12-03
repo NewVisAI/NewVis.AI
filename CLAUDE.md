@@ -129,7 +129,7 @@ search time — 39 ms → 0.2 ms per Re-ID, but live Global-IDs become unreliabl
 `unittest`, not pytest. No runner config — invoke directly:
 
 ```bash
-wsl bash -lc 'cd /mnt/d/COLLEGE/Sentinel && ./.venv/bin/python -m unittest test_fall test_licensing test_reid test_evaluation test_integrity test_summary_grounding'
+wsl bash -lc 'cd /mnt/d/COLLEGE/Sentinel && ./.venv/bin/python -m unittest test_fall test_licensing test_reid test_evaluation test_integrity test_summary_grounding test_item_handling test_backup_restore test_search_citations'
 ```
 
 `feature_test_driver.py` / `_v2.py` are end-to-end demo drivers, not unit tests.

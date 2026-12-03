@@ -48,6 +48,7 @@ ALERT_TYPE_MAP = {
     "violence_detected": "violence",
     "restricted_zone_entry": "intrusion",
     "after_hours_entry": "after_hours",
+    "item_handling": "item_handling",
 }
 
 # FEATURE_STATUS.md promotion gate. recall target, max false alarms per camera per day.

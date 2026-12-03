@@ -11,6 +11,7 @@ ALERT_EVENT_TYPES = {
     alerts.RESTRICTED_ZONE_ENTRY,
     alerts.AFTER_HOURS_ENTRY,
     alerts.VIOLENCE_DETECTED,
+    alerts.ITEM_HANDLING,
 }
 
 

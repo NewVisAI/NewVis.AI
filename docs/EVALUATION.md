@@ -1,4 +1,4 @@
-# Evaluation & evidence integrity
+# Evaluation, evidence integrity & features ported from police-investigation-platform
 
 Ported from the police-investigation-platform repo (2026-12). It adds three things that make our
 claims checkable: a scorer for the Beta → Production gate, tamper evidence for the audit log and
@@ -55,6 +55,40 @@ text is rejected if it:
 
 A rejected summary is replaced by the deterministic rule-based summary, and the reason is logged.
 These are pattern checks, not semantic proof.
+
+## 4. Item-handling awareness: `item_handling.py` (Beta, off)
+
+Enable it per site with `ITEM_HANDLING=1` or `"item_handling": true` in `deployment.json`. It raises an
+`item_handling` alert, with a snapshot and clip, when a person's feet stay put for ≥ 8 s
+(`ITEM_HANDLING_DWELL_S`) while the upper 60 % of their box keeps changing (median ≥ 0.03 and
+≥ 1.5× the lower body). It fires once per stay, with a 60 s cooldown per track. The alert text says it is not
+evidence of theft. Score it with `score_events` (event type `item_handling`) on the customer's
+footage before quoting any number.
+
+## 5. Backup & restore: `backup_restore.py`
+
+```powershell
+.\.venv-win\Scripts\python.exe backup_restore.py backup D:\Backups
+.\.venv-win\Scripts\python.exe backup_restore.py verify D:\Backups\newvis-backup-<stamp>
+.\.venv-win\Scripts\python.exe backup_restore.py restore D:\Backups\newvis-backup-<stamp> --yes   # server stopped
+```
+
+A backup holds a consistent DB copy, made with the SQLite online-backup API or `pg_dump`. It also holds
+`alert_snapshots/`, `alert_clips/`, the site config files and `license.key`. `MANIFEST.json` records
+SHA-256 for every file and the audit-chain head. Restore refuses a backup that fails verification, and
+moves the current DB, folders and config aside to `*.pre-restore-<stamp>` first.
+
+It does not include models, uploads, `reid_crops/`, `frames/` or `dev_keys/`. Alerts store absolute
+paths, so restore into the same install folder. **Encrypt backups before they leave the site**:
+they contain images of people.
+
+## 6. Cited search answers: `search_citations.py`
+
+`POST /api/query` now returns an `answer` object (`text`, `not_applied`), and each result has a
+`cite_id` (`A<alert id>` or `E<n>`). The answer is a deterministic count of the returned records, citing
+them. `not_applied` lists the parts of the question the parser did *not* turn into a filter, so the UI
+warns instead of implying they were applied. Today those are time of day on alert searches, and colour
+everywhere. The search page shows the answer line and a warning toast.
 
 ## What was deliberately *not* taken from that repo
 

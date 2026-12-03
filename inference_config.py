@@ -381,6 +381,16 @@ def pose_verify_thresh() -> float:
     return float(cfg) if isinstance(cfg, (int, float)) else 0.5
 
 
+# --- Item-handling awareness (item_handling.py) ----------------------------------------- #
+def item_handling() -> bool:
+    """Beta, OFF by default. Flags a person who stays at one spot while their hands keep
+    moving (shelf, counter, bag). Not theft detection; weak measured precision. Opt in per site."""
+    v = os.environ.get("ITEM_HANDLING")
+    if v not in (None, ""):
+        return str(v).strip() in ("1", "true", "True")
+    return bool(_load().get("item_handling", False))
+
+
 # --- Heuristic altercation/anomaly detector (anomaly_detector.py) tunables ------------- #
 def anomaly_detection() -> bool:
     """Master switch for the cheap motion-and-proximity altercation heuristic. Default ON.

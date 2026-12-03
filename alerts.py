@@ -48,6 +48,7 @@ AFTER_HOURS_ENTRY = "after_hours_entry"
 FALL_DETECTED = "fall_detected"
 RUNNING_DETECTED = "running_detected"
 VIOLENCE_DETECTED = "violence_detected"
+ITEM_HANDLING = "item_handling"
 
 WEEKDAY_CODES = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 PRINCIPAL_RECIPIENT = "principal"
@@ -367,6 +368,8 @@ def _alert_title(alert_type: str) -> str:
         return "Running detected"
     if alert_type == VIOLENCE_DETECTED:
         return "Possible altercation / anomaly"
+    if alert_type == ITEM_HANDLING:
+        return "Item handling (review)"
     return alert_type.replace("_", " ").title()
 
 
@@ -491,6 +494,36 @@ def raise_fall_alert(
         "global_id": global_id,
         "object_type": "person",
         "message": f"Possible fall detected for person (GID {global_id}) on camera {camera_id}{detail_note}",
+        "track_id": track_id,
+        "video_path": video_path,
+        "frame_number": frame_number,
+    }
+    return record_alert(alert, frame=frame, bbox=bbox)
+
+
+def raise_item_handling_alert(
+    camera_id: Optional[int],
+    global_id: int,
+    track_id: Optional[int] = None,
+    video_path: Optional[str] = None,
+    frame_number: Optional[int] = None,
+    frame=None,
+    bbox=None,
+    details: Optional[Dict] = None,
+) -> Optional[int]:
+    """Beta item-handling awareness. Wording never asserts theft: same pattern as browsing,
+    restocking or using a phone."""
+    dwell = (details or {}).get("dwell_s")
+    alert = {
+        "alert_type": ITEM_HANDLING,
+        "zone_id": None,
+        "zone_name": None,
+        "camera_id": camera_id,
+        "global_id": global_id,
+        "object_type": "person",
+        "message": (f"Person (GID {global_id}) handled something at one spot"
+                    f"{f' for {dwell:.0f}s' if dwell else ''} on camera {camera_id}. "
+                    "Worth a look; browsing, restocking or phone use look the same. Not evidence of theft."),
         "track_id": track_id,
         "video_path": video_path,
         "frame_number": frame_number,
