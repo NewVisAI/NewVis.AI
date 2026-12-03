@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from typing import List, Dict, Optional
 import alerts
 from llm_parser import LLMParser
+from summary_grounding import verify_summary
 
 # "Recent" means the last N minutes. Without this the summary replayed the last 50
 # alerts EVER for a camera — so stale alerts from old runs showed as current activity.
@@ -65,9 +66,16 @@ class SummaryManager:
         # Try LLM summarizer first
         if self.llm_parser and os.environ.get("GROQ_API_KEY"):
             try:
-                summary = self.llm_parser.summarize_incidents(incidents[:10]) # Limit to last 10 to keep it concise
+                llm_input = incidents[:10]  # Limit to last 10 to keep it concise
+                summary = self.llm_parser.summarize_incidents(llm_input)
                 if summary and "Error generating summary" not in summary:
-                    return summary
+                    # Reject narratives that state times, IDs or incident types the alerts don't
+                    # support: a principal acts on this text. Fall back to the deterministic summary.
+                    check = verify_summary(summary, llm_input)
+                    if check["passed"]:
+                        return summary
+                    print(f"⚠️ AI summary failed grounding check, using rule-based summary: "
+                          f"{ {k: v for k, v in check.items() if v and k not in ('passed', 'method')} }")
             except Exception as e:
                 print(f"⚠️ Groq summarization failed, falling back to rule-based: {e}")
 

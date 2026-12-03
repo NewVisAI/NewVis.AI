@@ -99,6 +99,12 @@ automation. Say "roadmap", never "coming soon with a date".
 
 ## Promotion gate: Beta → Production
 
+> **Tooling (2026-12):** `python -m evaluation.score_events` measures every number below from a
+> labelled CSV and reports `insufficient_data` / `fail` / `pass_pending_signoff` against this gate.
+> See [docs/EVALUATION.md](docs/EVALUATION.md). External evidence: a port of our altercation
+> heuristic scored **0 recall** on UCF-Crime fights and our running detector scored 0/0 (n=6).
+> Keep both clearly Beta until site footage says otherwise.
+
 A Beta feature is promoted only when **all four** hold:
 
 1. **Labelled footage exists** — ≥ 30 true positive events and ≥ 2 hours of normal ("nothing

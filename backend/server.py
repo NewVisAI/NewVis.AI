@@ -34,7 +34,7 @@ import clip_service
 import periodic_report
 import live_analytics
 import inference_config
-from audit_log import init_audit_db, record_audit, get_audit_log, clear_audit_log
+from audit_log import init_audit_db, record_audit, get_audit_log, clear_audit_log, verify_audit_chain
 from backend.auth import (
     ROLES,
     authenticate,
@@ -1125,6 +1125,18 @@ def alert_snapshot(alert_id: int, http_request: Request = None,
     raise HTTPException(status_code=404, detail="Alert not found.")
 
 
+@app.get("/api/alerts/{alert_id}/verify")
+def alert_verify(alert_id: int, http_request: Request = None,
+                 user: dict = Depends(require_roles("principal"))):
+    """Check the alert's snapshot and clip against the SHA-256 recorded at capture time."""
+    result = alerts.verify_alert_evidence(alert_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Alert not found.")
+    record_audit(user["username"], user["role"], "verify_evidence", target=f"alert {alert_id}",
+                 details=result["overall"], ip=_client_ip(http_request))
+    return result
+
+
 @app.get("/api/notifications", dependencies=[Depends(require_roles("principal"))])
 def notifications(unread_only: bool = False, limit: int = 50):
     _require_feature("notifications")
@@ -1694,6 +1706,18 @@ def audit_trail(username: str = None, action: str = None, limit: int = 200,
     record_audit(user["username"], user["role"], "view_audit", target="audit_log",
                  ip=_client_ip(http_request))
     return {"entries": get_audit_log(username=username, action=action, limit=limit)}
+
+
+@app.get("/api/audit/verify")
+def audit_verify(http_request: Request = None,
+                 user: dict = Depends(require_roles("principal", "tech"))):
+    """Recompute the audit trail's hash chain. ok=false names the first row that was edited,
+    deleted or inserted out of band. Anchor head_hash outside the DB to catch a full rewrite."""
+    result = verify_audit_chain()
+    record_audit(user["username"], user["role"], "verify_audit", target="audit_log",
+                 details=f"ok={result['ok']} checked={result['entries_checked']}",
+                 ip=_client_ip(http_request))
+    return result
 
 
 @app.delete("/api/audit", dependencies=[Depends(require_roles())])

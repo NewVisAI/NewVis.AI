@@ -1,0 +1,4 @@
+video,event_type,start_s,end_s,duration_s,camera
+fall_gym_01.mp4,fall,12.0,15.5,180,gym
+fall_gym_01.mp4,fall,140.0,143.0,,gym
+corridor_normal_01.mp4,,,,3600,corridor_b
