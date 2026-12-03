@@ -27,6 +27,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import alerts
 import reset_live_data
+import search_citations
 import school_calendar
 import camera_registry
 import camera_stream
@@ -816,6 +817,8 @@ def run_natural_language_query(request: NLQueryRequest, http_request: Request = 
         results = search_service.search(request.query, session_mode=request.session_mode)
         intent = search_service.last_parsed_intent()
     results = clip_service.enrich_results(results)
+    results = search_citations.assign_citations(results)
+    answer = search_citations.build_answer(request.query, intent or {}, results)
     record_audit(user["username"], user["role"], "nl_search",
                  target=(q or "(all events)"),
                  details=f"{len(results)} results", ip=_client_ip(http_request))
@@ -824,6 +827,7 @@ def run_natural_language_query(request: NLQueryRequest, http_request: Request = 
         "session_mode": request.session_mode,
         "intent": intent,
         "results_count": len(results),
+        "answer": answer,
         "results": results
     }
 

@@ -36,6 +36,8 @@ try:
     from running import check_running, is_currently_running, reset_running_state
     from fall_detector import check_fall, is_currently_fallen, reset_fall_state
     from anomaly_detector import check_anomaly, reset_anomaly_state
+    from item_handling import check_item_handling, reset_item_handling_state
+    import inference_config as _ic
     from alerts import init_alerts_db, raise_fall_alert, get_notifications, mark_notifications_read, get_alert_playback_entry
     from school_calendar import configure_holidays_interactive
     from zone_manager import configure_zone_rules_interactive
@@ -616,6 +618,28 @@ def _process_camera_frame(
                     details=fall_details,
                 )
 
+        # Beta item-handling awareness (off by default; never "theft"). See item_handling.py.
+        if locked_type == "person" and _ic.item_handling():
+            ih = check_item_handling(
+                track_key=(camera_state.camera_id, track_id),
+                global_id=global_id,
+                bbox=(x1, y1, x2, y2),
+                video_time=video_time,
+                frame=frame,
+            )
+            if ih:
+                from alerts import raise_item_handling_alert
+                raise_item_handling_alert(
+                    camera_id=camera_state.camera_id,
+                    global_id=global_id,
+                    track_id=track_id,
+                    video_path=camera_state.source,
+                    frame_number=camera_state.current_frame_number,
+                    frame=frame,
+                    bbox=(x1, y1, x2, y2),
+                    details=ih,
+                )
+
         active_tracked_objects.append((x1, y1, x2, y2, track_id, cls_id))
 
         if locked_type == "person":
@@ -838,6 +862,7 @@ def process_video_headless(video_path: str, output_path: Optional[str] = None, p
     reset_running_state()
     reset_fall_state()
     reset_anomaly_state()
+    reset_item_handling_state()
 
     print(f"🎬 Processing video headless: {video_path}")
     total_frames = max(1, camera_state.total_frames)
@@ -890,6 +915,7 @@ def process_multi_camera_headless(camera_configs, progress_cb=None) -> None:
     reset_running_state()
     reset_fall_state()
     reset_anomaly_state()
+    reset_item_handling_state()
 
     runtimes = []
     for cfg in camera_configs:
