@@ -360,6 +360,19 @@ def running_edge_margin_pct() -> float:
     return _running_float("RUNNING_EDGE_MARGIN_PCT", "running_edge_margin_pct", 0.05)
 
 
+def fall_detector_mode() -> str:
+    """Which bbox fall rule runs: "v1" (default) or "v2".
+
+    v1 = 8-SAMPLE window + centroid drop > 0.5 x standing height. Geometry makes that
+    unreachable for a person who falls in place (feet stay on the floor line, so the
+    centroid drops at most (H - h_lying)/2 < H/2), and the 8-sample window shrinks to
+    0.27 s at 30 Hz. v2 = time-based window (FALL_WINDOW_S) + box-height collapse +
+    head (top-edge) drop. Off by default until UR Fall / site footage scores both.
+    """
+    v = str(_resolve("fall_detector", "FALL_DETECTOR", "v1")).strip().lower()
+    return v if v in ("v1", "v2") else "v1"
+
+
 def pose_verify_weights() -> str:
     """Weights for the fall-verification pose model. Defaults to ultralytics' pose net,
     which emits the same 17 COCO keypoints as PoseNet and reuses the YOLO stack already

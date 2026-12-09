@@ -190,5 +190,79 @@ class StillnessConfirmationTests(unittest.TestCase):
         self.assertEqual(status["confidence_class"], "low")
 
 
+
+def _in_place_fall_boxes(hz, fall_s=0.8, H=200.0, floor=400.0):
+    """Physically realistic sideways fall: feet stay on the floor line, the box
+    collapses from 60x200 (upright) to 190x55 (lying). 3 s standing first."""
+    out = []
+    for i in range(int(6 * hz)):
+        t = i / hz
+        p = 0.0 if t < 3.0 else min(1.0, (t - 3.0) / fall_s)
+        h = H + (55.0 - H) * p
+        w = 60.0 + (190.0 - 60.0) * p
+        out.append((t, (100, floor - h, 100 + w, floor)))
+    return out
+
+
+class FallDetectorV2Tests(unittest.TestCase):
+    """FALL_DETECTOR=v2: time-based window + height collapse + head drop."""
+
+    def setUp(self):
+        reset_fall_state()
+        os.environ["POSE_VERIFY"] = "0"
+        inference_config.reload()
+
+    def tearDown(self):
+        os.environ.pop("POSE_VERIFY", None)
+        os.environ.pop("FALL_DETECTOR", None)
+        inference_config.reload()
+        reset_fall_state()
+
+    def _count(self, mode, boxes):
+        os.environ["FALL_DETECTOR"] = mode
+        inference_config.reload()
+        reset_fall_state()
+        return sum(1 for t, b in boxes if check_fall((9, 1), 9, b, t))
+
+    def test_v1_misses_in_place_fall_documents_the_bug(self):
+        # Centroid of an in-place fall drops (H - h_lying)/2 < H/2, so v1 can't fire.
+        self.assertEqual(self._count("v1", _in_place_fall_boxes(15)), 0)
+
+    def test_v2_detects_in_place_fall_once_at_any_sample_rate(self):
+        for hz in (5, 10, 15, 30):
+            with self.subTest(hz=hz):
+                self.assertEqual(self._count("v2", _in_place_fall_boxes(hz)), 1)
+
+    def test_v2_sitting_down_does_not_trigger(self):
+        boxes = []
+        for i in range(90):
+            t = i / 15
+            p = 0.0 if t < 3.0 else min(1.0, (t - 3.0) / 1.0)
+            h = 200 - 70 * p      # 200 -> 130 tall
+            w = 60 + 40 * p       # 60 -> 100 wide (ratio 0.77, never horizontal)
+            boxes.append((t, (100, 400 - h, 100 + w, 400)))
+        self.assertEqual(self._count("v2", boxes), 0)
+
+    def test_v2_slow_deliberate_lie_down_does_not_trigger(self):
+        boxes = []
+        for i in range(150):
+            t = i / 15
+            p = 0.0 if t < 3.0 else min(1.0, (t - 3.0) / 4.0)   # 4 s to lie down
+            h = 200 - 145 * p
+            w = 60 + 130 * p
+            boxes.append((t, (100, 400 - h, 100 + w, 400)))
+        self.assertEqual(self._count("v2", boxes), 0)
+
+    def test_v2_details_report_detector_and_ratios(self):
+        os.environ["FALL_DETECTOR"] = "v2"
+        inference_config.reload()
+        reset_fall_state()
+        hits = [r for t, b in _in_place_fall_boxes(15) if (r := check_fall((9, 2), 10, b, t))]
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["detector"], "v2")
+        self.assertLessEqual(hits[0]["height_ratio"], 0.6)
+        self.assertGreaterEqual(hits[0]["top_drop_ratio"], 0.3)
+
+
 if __name__ == "__main__":
     unittest.main()
