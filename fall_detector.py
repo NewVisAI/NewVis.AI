@@ -55,6 +55,16 @@ ALERT_COOLDOWN_SECONDS = 5.0      # per-identity, FPS-independent
 DISPLAY_WINDOW_SECONDS = 3.0      # how long the "FALLEN" label stays on screen
 EMA_ALPHA = 0.25                  # smoothing for jittery low-quality bounding boxes
 
+# v2 rule (FALL_DETECTOR=v2): window measured in video seconds, not samples, so it
+# behaves the same at 5 Hz and 30 Hz. Instead of a centroid drop (which an in-place
+# fall cannot satisfy), require the box to COLLAPSE in height and the head (top
+# edge) to come down by a meaningful fraction of the standing height.
+V2_WINDOW_SECONDS = 1.5           # a real fall completes in ~0.4-1.2 s
+V2_MAX_SAMPLES = 120              # memory bound (1.5 s at 80 Hz)
+V2_HEIGHT_COLLAPSE_MAX = 0.6      # latest height <= 60% of the standing height
+V2_TOP_DROP_MIN = 0.3             # head drops >= 30% of the standing height
+V2_TOP_DROP_HIGH = 0.6            # very clear collapse = start at "high"
+
 # Confidence thresholds — how the bbox drop ratio alone maps to a class
 # before pose/stillness augmentation. Both signals can promote up one step.
 DROP_RATIO_HIGH = 0.9             # very clear fall = start at "high"
@@ -133,10 +143,18 @@ def check_fall(
         }
     _smoothed[track_key] = smoothed
 
-    history = _history.setdefault(track_key, collections.deque(maxlen=WINDOW_SIZE))
+    import inference_config
+    v2 = inference_config.fall_detector_mode() == "v2"
+    maxlen = V2_MAX_SAMPLES if v2 else WINDOW_SIZE
+    history = _history.get(track_key)
+    if history is None or history.maxlen != maxlen:
+        history = _history[track_key] = collections.deque(history or (), maxlen=maxlen)
     history.append(
         {"time": video_time, "ratio": smoothed["ratio"], "cy": smoothed["cy"], "h": smoothed["h"]}
     )
+    if v2:
+        while history and video_time - history[0]["time"] > V2_WINDOW_SECONDS:
+            history.popleft()
 
     if len(history) < MIN_HISTORY_FOR_FALL:
         return None
@@ -153,7 +171,16 @@ def check_fall(
 
     now_horizontal = latest["ratio"] > ASPECT_RATIO_FALLEN_MIN
     vertical_drop_ratio = (latest["cy"] - earliest["cy"]) / earliest["h"]
-    dropped_significantly = vertical_drop_ratio > VERTICAL_DROP_RATIO
+    if v2:
+        top_earliest = earliest["cy"] - earliest["h"] / 2.0
+        top_latest = latest["cy"] - latest["h"] / 2.0
+        top_drop_ratio = (top_latest - top_earliest) / earliest["h"]
+        height_ratio = latest["h"] / earliest["h"]
+        dropped_significantly = (
+            height_ratio <= V2_HEIGHT_COLLAPSE_MAX and top_drop_ratio >= V2_TOP_DROP_MIN
+        )
+    else:
+        dropped_significantly = vertical_drop_ratio > VERTICAL_DROP_RATIO
 
     if not (was_standing and now_horizontal and dropped_significantly):
         return None
@@ -184,6 +211,12 @@ def check_fall(
         "window_seconds": round(latest["time"] - earliest["time"], 2),
         "confidence_class": _confidence_from_drop(vertical_drop_ratio),
     }
+    if v2:
+        from confidence import classify
+        details["detector"] = "v2"
+        details["top_drop_ratio"] = round(top_drop_ratio, 2)
+        details["height_ratio"] = round(height_ratio, 2)
+        details["confidence_class"] = classify(top_drop_ratio, (V2_TOP_DROP_MIN, V2_TOP_DROP_HIGH))
 
     # Event-gated pose verification (POSE_VERIFY): only now — on a rare, newly-detected
     # fall — optionally run pose on the crop to attach a keypoint-based confidence.

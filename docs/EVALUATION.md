@@ -100,3 +100,17 @@ everywhere. The search page shows the answer line and a warning toast.
 Relevant external evidence: that repo's port of our altercation heuristic scored **0 recall** on
 UCF-Crime and on two Pune street fights. Our `running.py` scored 0 precision and 0 recall (n=6). Both stay
 Beta. Score them with `score_events` on site footage before any demo claim.
+
+## 6. Fall detector v2: `FALL_DETECTOR=v2` (off by default)
+
+v1 (the default) fires when the box's **centroid** drops more than 0.5× the standing height within the
+last **8 samples**. Neither condition holds for an ordinary fall:
+- A person who falls in place keeps their feet on the floor line, so the centroid drops at most
+  (H − h_lying)/2, which is always under H/2. Only falls toward the camera, which move down in the image, can satisfy v1.
+- At a 30 Hz call rate, 8 samples is 0.27 s, shorter than a fall.
+
+On synthetic boxes (3 directions × 5/10/15/30 Hz × 0.4/0.8/1.2 s falls), v1 detects 6 of 36 falls and v2 detects 33 of 36.
+Neither fired on sitting, crouching, lying down slowly (4 s) or walking.
+v2 uses a **1.5 s video-time window** and needs: was upright, now horizontal, box height ≤ 60 % of
+standing height, and head (top edge) down ≥ 30 % of standing height. These are synthetic numbers only.
+Score both modes on UR Fall and site footage with `score_events` before changing the default.

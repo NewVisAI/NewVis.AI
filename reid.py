@@ -542,7 +542,12 @@ class GlobalIdentityManager:
         except (TypeError, ValueError):
             return True
         try:
-            from camera_registry import transit_seconds
+            from camera_registry import get_topology, transit_seconds
+            # No edges configured at all -> fail open. Without this, a site that
+            # never filled in `topology` (e.g. the live cameras.json, which ships
+            # with an empty list) silently gets ZERO cross-camera matches.
+            if not get_topology():
+                return True
             allowed = transit_seconds(record_camera_id, camera_id)
         except Exception:
             return True

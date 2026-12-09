@@ -429,3 +429,26 @@ class PlaybackSessionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TopologyGateTests(unittest.TestCase):
+    """The cross-camera gate must not depend on whatever cameras.json is live."""
+
+    def _gate(self, topology, a, b, dt):
+        from unittest import mock
+        import camera_registry
+        manager = GlobalIdentityManager(similarity_threshold=0.8)
+        with mock.patch.object(camera_registry, "get_topology", return_value=topology):
+            return manager._cross_camera_allowed(a, b, dt)
+
+    def test_no_topology_configured_fails_open(self):
+        self.assertTrue(self._gate([], 1, 2, 5.0))
+
+    def test_adjacent_cameras_within_transit_allowed(self):
+        topo = [{"a": 1, "b": 2, "max_transit_seconds": 20}]
+        self.assertTrue(self._gate(topo, 1, 2, 10.0))
+        self.assertFalse(self._gate(topo, 1, 2, 25.0))
+
+    def test_non_adjacent_cameras_blocked(self):
+        topo = [{"a": 1, "b": 2, "max_transit_seconds": 20}]
+        self.assertFalse(self._gate(topo, 1, 3, 1.0))
