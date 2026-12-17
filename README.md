@@ -1,10 +1,65 @@
-# NewVis AI — Analytics Dashboard
+# NewVis AI — Real-Time CCTV Video Analytics
 
-Premium dark neon analytics dashboard UI for **NewVis AI**, featuring real-time camera monitoring, smart alerts, zone management, and comprehensive reporting for AI-powered video surveillance systems.
-
-**Single-file frontend** (`backend/index.html`) — no build step, no framework, no bundler. Lightweight FastAPI mock backend (`web_server.py`) demonstrates API endpoints and UI interactions. 100% self-contained demo dashboard ready for integration with your backend.
+**NewVis AI by [Gensolve](https://newvis.gensolve.in/)** turns existing campus CCTV into live, privacy-first analytics.
+It follows people across cameras as anonymous IDs (no face recognition), raises alerts for restricted zones,
+after-hours presence, loitering and falls, and serves everything through a role-based web dashboard.
+All processing runs on-site.
 
 ---
+
+## How it works
+
+```
+RTSP camera ─► YOLOv8 (person detection) ─► ByteTrack (per-camera tracks)
+            ─► OSNet Re-ID (512-D embedding) ─► global anonymous ID across cameras
+            ─► zones, line crossings, behaviour checks (fall, loitering, running, after-hours)
+            ─► events + alerts (snapshot evidence, one-click clip playback) ─► dashboard / WebSocket
+```
+
+| Layer | Technology |
+|---|---|
+| Detection / tracking / Re-ID | YOLOv8, ByteTrack, OSNet (PyTorch, ONNX Runtime, FP16) |
+| Backend | FastAPI + Uvicorn: 70 REST/WebSocket routes in `backend/server.py` |
+| Data | SQLite (default) or PostgreSQL via `DATABASE_URL` |
+| Frontend | Single-file HTML/CSS/JS dashboard (`backend/index.html`) |
+| Packaging | Docker, Docker Compose |
+
+## Security and integrity
+
+- **Role-based access:** developer, tech team and principal roles.
+- **Ed25519-signed licence keys** (`license_validator.py`, `generate_key.py`).
+- **SHA-256 fingerprints on alert evidence** (`evidence_integrity.py`), so a changed snapshot or clip is detectable.
+- **Hash-chained, append-only audit log** (`audit_log.py`).
+
+## Measured results
+
+From [GPU_LAPTOP_VALIDATION_REPORT.md](GPU_LAPTOP_VALIDATION_REPORT.md) and [QUANTIZATION.md](QUANTIZATION.md), on one RTX 5060 laptop GPU:
+
+| What | Result |
+|---|---|
+| Throughput with deferred Re-ID | 244.7 → **295.3 FPS** (+20.7%), ~98 cameras at 3 fps analytics rate |
+| 720p sub-stream accuracy gate | **96.97%** person recall retained (gate: ≥ 95%) |
+| FP16 vs FP32 Re-ID embeddings | cosine similarity 0.999999 |
+| Modelled 3-year cost of ownership | **~24% lower** via motion gating, hardware decode and batching ([report](REPORT_2026-07-19_cost-optimization-levers.md)) |
+| Automated tests | 108 unit tests (`test_*.py`) |
+
+## Run the full platform
+
+```bash
+pip install -r requirements.txt
+python -m uvicorn backend.server:app --host 0.0.0.0 --port 8000
+# open http://localhost:8000
+```
+
+Set `DISABLE_AI_ENGINE=1` to run the dashboard without the vision pipeline. Full details:
+[SENTINEL_TECHNICAL_OVERVIEW.md](SENTINEL_TECHNICAL_OVERVIEW.md).
+
+---
+
+# Dashboard-only demo
+
+The steps below run the lightweight demo server (`web_server.py`, port 8002) for trying the UI without
+cameras or a GPU.
 
 ## 🚀 Quick Start (3 Steps)
 
