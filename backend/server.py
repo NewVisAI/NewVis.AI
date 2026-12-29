@@ -82,6 +82,20 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    response = await call_next(request)
+    # Cheap, compatible hardening. (No CSP yet: the dashboard uses inline
+    # scripts/handlers, so a CSP needs nonces first.)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    # Media URLs carry ?token=, so never leak the full URL to other origins.
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    if request.url.path.startswith(("/api/", "/static/")):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
 # Setup directories for video storage
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 UPLOAD_DIR = os.path.join(STATIC_DIR, "uploads")
@@ -89,9 +103,33 @@ OUTPUT_DIR = os.path.join(STATIC_DIR, "outputs")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+# NOT a public StaticFiles mount: uploads/ and outputs/ hold CCTV footage of
+# students. Every file needs a valid login token (Authorization header, or
+# ?token= for <video> tags that can't send headers).
+@app.get("/static/{file_path:path}")
+def serve_static(file_path: str, token: str = "", http_request: Request = None):
+    from backend.auth import _resolve_token
+    root = os.path.realpath(STATIC_DIR)
+    target = os.path.realpath(os.path.join(root, file_path))
+    public_dir = os.path.join(root, "marketing")  # landing-page images only
+    is_public = os.path.commonpath([public_dir, target]) == public_dir
+    if not is_public:
+        raw = token
+        auth_header = http_request.headers.get("authorization", "") if http_request else ""
+        if not raw and auth_header.lower().startswith("bearer "):
+            raw = auth_header[7:].strip()
+        # Auth before existence, so anonymous callers can't probe file names.
+        if not raw or _resolve_token(raw) is None:
+            raise HTTPException(status_code=401, detail="Invalid or missing token.")
+    if os.path.commonpath([root, target]) != root or not os.path.isfile(target):
+        raise HTTPException(status_code=404, detail="Not found.")
+    return FileResponse(target)
+
 
 active_processing_tasks = {}
+
+ALLOWED_UPLOAD_EXTS = {".mp4", ".avi", ".mov", ".mkv", ".m4v", ".webm"}
+MAX_UPLOAD_MB = int(os.environ.get("SENTINEL_MAX_UPLOAD_MB", "4096"))
 
 
 def _require_feature(feature: str) -> None:
@@ -652,15 +690,34 @@ def list_leads():
 
 @app.post("/api/upload", dependencies=[Depends(require_roles("tech"))])
 async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
-    filename = file.filename
-    clean_name = "".join(c for c in filename if c.isalnum() or c in (".", "_", "-"))
+    filename = file.filename or ""
+    clean_name = "".join(c for c in os.path.basename(filename) if c.isalnum() or c in (".", "_", "-"))
+    stem, ext = os.path.splitext(clean_name)
+    if not stem.strip(".") or ext.lower() not in ALLOWED_UPLOAD_EXTS:
+        raise HTTPException(status_code=400,
+                            detail=f"Upload a video file ({', '.join(sorted(ALLOWED_UPLOAD_EXTS))}).")
+    # Never overwrite earlier footage: an existing name gets a numeric suffix.
+    n = 1
+    while os.path.exists(os.path.join(UPLOAD_DIR, clean_name)):
+        clean_name = f"{stem}_{n}{ext}"
+        n += 1
 
     file_path = os.path.join(UPLOAD_DIR, clean_name)
     output_filename = f"processed_{clean_name}"
     output_path = os.path.join(OUTPUT_DIR, output_filename)
 
-    with open(file_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
+    written = 0
+    limit = MAX_UPLOAD_MB * 1024 * 1024
+    try:
+        with open(file_path, "xb") as buffer:
+            while chunk := file.file.read(1024 * 1024):
+                written += len(chunk)
+                if written > limit:
+                    raise HTTPException(status_code=413, detail=f"Upload exceeds {MAX_UPLOAD_MB} MB.")
+                buffer.write(chunk)
+    except HTTPException:
+        os.remove(file_path)
+        raise
 
     # Initialize a default whole-frame zone for camera_id 1 if no zones exist yet
     try:
@@ -957,13 +1014,10 @@ def _is_allowed_video(path: str) -> bool:
     if not path or not os.path.exists(path):
         return False
     norm = os.path.normcase(os.path.abspath(path))
-    if norm.startswith(os.path.normcase(os.path.abspath(UPLOAD_DIR))):
-        return True
-    if norm.startswith(os.path.normcase(os.path.abspath(OUTPUT_DIR))):
-        return True
-    # Post-event clips written by alert_clip_recorder for live-camera alerts.
-    if norm.startswith(os.path.normcase(os.path.abspath("alert_clips"))):
-        return True
+    for allowed_dir in (UPLOAD_DIR, OUTPUT_DIR, "alert_clips"):  # alert_clips: post-event clips
+        base = os.path.normcase(os.path.abspath(allowed_dir))
+        if norm.startswith(base + os.sep):
+            return True
     for cam in camera_registry.list_cameras():
         src = camera_registry.get_camera(cam["id"]).get("source")
         if src and os.path.normcase(os.path.abspath(src)) == norm:

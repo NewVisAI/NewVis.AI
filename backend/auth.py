@@ -86,6 +86,13 @@ def init_users_db() -> None:
 
         cursor.execute("SELECT COUNT(*) FROM users")
         if cursor.fetchone()[0] == 0:
+            if os.environ.get("SENTINEL_PRODUCTION") == "1":
+                missing = [v for v in ("SENTINEL_DEV_PASSWORD", "SENTINEL_TECH_PASSWORD",
+                                       "SENTINEL_PRINCIPAL_PASSWORD") if not os.environ.get(v)]
+                if missing:
+                    raise RuntimeError(
+                        "SENTINEL_PRODUCTION=1 refuses to seed the built-in default passwords; "
+                        "set " + ", ".join(missing))
             # Seed default accounts; override via env vars, change before any real deployment.
             defaults = [
                 ("developer", os.environ.get("SENTINEL_DEV_PASSWORD", "dev@sentinel"), "developer"),
@@ -106,18 +113,25 @@ def init_users_db() -> None:
             )
 
 
+FAILED_WINDOW_SECONDS = 900  # failures older than this stop counting
+
+
 def authenticate(username: str, password: str) -> Optional[Dict]:
     now = time.time()
-    
-    # Prune expired lockouts to prevent memory leak from random usernames
-    expired_keys = [k for k, v in _failed_attempts.items() if v.get("lockout_until", 0) <= now]
-    for k in expired_keys:
+
+    # Prune only records that can no longer matter (lockout over AND no recent
+    # failure), so random usernames can't grow memory without bound. The old
+    # pruning deleted every unlocked record on each call, which together with
+    # the reset below meant the counter never passed 1 and lockout never fired.
+    stale = [k for k, v in _failed_attempts.items()
+             if v.get("lockout_until", 0) <= now and now - v.get("last_failure", 0) > FAILED_WINDOW_SECONDS]
+    for k in stale:
         del _failed_attempts[k]
-        
+
     record = _failed_attempts.get(username)
     if record and record.get("lockout_until", 0) > now:
         return None
-        
+
     with connect_db(validate_schema=False) as conn:
         cursor = conn.cursor()
         cursor.execute(
@@ -127,18 +141,23 @@ def authenticate(username: str, password: str) -> Optional[Dict]:
         row = cursor.fetchone()
 
     if row is None or not _verify_password(password, row[1]):
-        if not record or record.get("lockout_until", 0) <= now:
-            record = {"attempts": 0, "lockout_until": 0}
+        if record is None or record.get("lockout_until", 0) and record["lockout_until"] <= now:
+            # first failure, or the previous lockout has expired: start a fresh count
+            record = {"attempts": 0, "lockout_until": 0, "last_failure": now}
             _failed_attempts[username] = record
         record["attempts"] += 1
+        record["last_failure"] = now
         if record["attempts"] >= MAX_ATTEMPTS:
             record["lockout_until"] = now + LOCKOUT_DURATION
         return None
-        
-    if username in _failed_attempts:
-        del _failed_attempts[username]
-        
+
+    _failed_attempts.pop(username, None)
     return {"username": row[0], "role": row[2]}
+
+
+def _token_key(token: str) -> str:
+    """Tokens are stored hashed: a leaked DB/backup must not yield live sessions."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def create_token(username: str, role: str) -> str:
@@ -148,7 +167,7 @@ def create_token(username: str, role: str) -> str:
         cursor = conn.cursor()
         cursor.execute(
             adapt_query("INSERT INTO active_tokens (token, username, role, expires) VALUES (?, ?, ?, ?)"),
-            (token, username, role, expires),
+            (_token_key(token), username, role, expires),
         )
         conn.commit()
     return token
@@ -159,8 +178,15 @@ def revoke_token(token: str) -> None:
         cursor = conn.cursor()
         cursor.execute(
             adapt_query("DELETE FROM active_tokens WHERE token = ?"),
-            (token,),
+            (_token_key(token),),
         )
+        conn.commit()
+
+
+def revoke_user_tokens(username: str) -> None:
+    with connect_db(validate_schema=False) as conn:
+        cursor = conn.cursor()
+        cursor.execute(adapt_query("DELETE FROM active_tokens WHERE username = ?"), (username,))
         conn.commit()
 
 
@@ -169,7 +195,7 @@ def _resolve_token(token: str) -> Optional[Dict]:
         cursor = conn.cursor()
         cursor.execute(
             adapt_query("SELECT username, role, expires FROM active_tokens WHERE token = ?"),
-            (token,),
+            (_token_key(token),),
         )
         row = cursor.fetchone()
         
@@ -180,7 +206,7 @@ def _resolve_token(token: str) -> Optional[Dict]:
         if time.time() > expires:
             cursor.execute(
                 adapt_query("DELETE FROM active_tokens WHERE token = ?"),
-                (token,),
+                (_token_key(token),),
             )
             conn.commit()
             return None
@@ -244,6 +270,7 @@ def upsert_user(username: str, password: str, role: str) -> None:
             adapt_query("UPDATE users SET password_hash = ?, role = ? WHERE username = ?"),
             (_hash_password(password), role, username),
         )
+        cursor.execute(adapt_query("DELETE FROM active_tokens WHERE username = ?"), (username,))
     else:
         cursor.execute(
             adapt_query(
