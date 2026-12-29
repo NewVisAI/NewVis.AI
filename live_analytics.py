@@ -108,12 +108,19 @@ class BatchInferenceManager:
                 )
                 self._batch_thread.start()
 
-        event.wait(timeout=2.0)
-        return result_container[0] if result_container else []
+        if event.wait(timeout=2.0) and result_container:
+            return result_container[0]
+        # Never hand back a silent empty list: an empty result means "nobody in
+        # frame" downstream, i.e. a missed fall. Fall back to a direct detect.
+        return detector.detect(frame)
 
     def _batch_loop(self, detector):
-        while not self._queue.empty():
-            batch_items = []
+        # Lives for the whole process. It used to exit as soon as the queue was
+        # empty; a frame submitted in that instant saw the thread still alive, so
+        # no new one started, and it waited 2 s and came back with NO detections.
+        while True:
+            first = self._queue.get()  # block until there is work
+            batch_items = [first]
             deadline = time.time() + self.timeout
             while len(batch_items) < self.max_batch:
                 rem = deadline - time.time()
