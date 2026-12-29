@@ -1,3 +1,5 @@
+import logging
+import re
 import os
 import sys
 import asyncio
@@ -68,15 +70,43 @@ from license_validator import (
 )
 
 
+_PRODUCTION = os.environ.get("SENTINEL_PRODUCTION") == "1"
+
+
+class _RedactTokenFilter(logging.Filter):
+    """Media URLs carry ?token=<session token> (img/video/ws can't send headers).
+    Keep those live credentials out of uvicorn's access log."""
+    _pat = re.compile(r"(token=)[^&\s\"']+")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.args:
+            record.args = tuple(self._pat.sub(r"\1REDACTED", a) if isinstance(a, str) else a
+                                for a in record.args)
+        if isinstance(record.msg, str):
+            record.msg = self._pat.sub(r"\1REDACTED", record.msg)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_RedactTokenFilter())
+
 app = FastAPI(
     title="Sentinel AI CCTV Web Server",
     description="Role-based web service wrapping the Sentinel AI surveillance engine",
-    version="2.0.0"
+    version="2.0.0",
+    # Production hides the endpoint map from anonymous visitors.
+    docs_url=None if _PRODUCTION else "/docs",
+    redoc_url=None if _PRODUCTION else "/redoc",
+    openapi_url=None if _PRODUCTION else "/openapi.json",
 )
+
+# The dashboard is served from this same origin, so production needs no CORS.
+# SENTINEL_CORS_ORIGINS="https://a.example,https://b.example" opts specific sites in.
+_cors_env = os.environ.get("SENTINEL_CORS_ORIGINS", "")
+_cors_origins = [o.strip() for o in _cors_env.split(",") if o.strip()] or ([] if _PRODUCTION else ["*"])
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -260,7 +290,11 @@ async def startup_tasks():
     global _main_loop
     _main_loop = asyncio.get_running_loop()
 
-    # 1. Auth + alert + audit storage
+    # 1. Event schema (events, tracking, sessions ...) + auth + alert + audit storage.
+    #    Without the event schema a fresh install 500s on every dashboard page
+    #    until the first video has been processed.
+    from event import init_db as init_event_db
+    init_event_db()
     init_users_db()
     alerts.init_alerts_db()
     init_audit_db()
@@ -624,9 +658,22 @@ def _ensure_leads_table(conn) -> None:
     )
 
 
+_lead_hits: dict = {}
+LEADS_PER_IP_PER_HOUR = 10
+
+
 @app.post("/api/leads")
 def create_lead(lead: LeadRequest, http_request: Request = None):
     """Public endpoint — the marketing site posts callback requests here."""
+    ip = _client_ip(http_request) or "?"
+    now = time.time()
+    recent = [t for t in _lead_hits.get(ip, []) if now - t < 3600]
+    if len(recent) >= LEADS_PER_IP_PER_HOUR:
+        raise HTTPException(status_code=429, detail="Too many requests. Please try again later.")
+    recent.append(now)
+    _lead_hits[ip] = recent
+    if len(_lead_hits) > 10000:  # bound memory under a spray of source IPs
+        _lead_hits.clear()
     # Honeypot: silently accept bot submissions without storing them.
     if (lead.website or "").strip():
         return {"ok": True}
