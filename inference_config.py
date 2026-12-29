@@ -360,6 +360,23 @@ def running_edge_margin_pct() -> float:
     return _running_float("RUNNING_EDGE_MARGIN_PCT", "running_edge_margin_pct", 0.05)
 
 
+def detector_conf() -> float:
+    """Detector score cut-off (DETECTOR_CONF). 0.45 = historical default."""
+    try:
+        return float(_resolve("detector_conf", "DETECTOR_CONF", 0.45))
+    except (TypeError, ValueError):
+        return 0.45
+
+
+def detector_imgsz() -> int:
+    """Detector input size in px (DETECTOR_IMGSZ, multiple of 32). 640 = Ultralytics default."""
+    try:
+        v = int(_resolve("detector_imgsz", "DETECTOR_IMGSZ", 640))
+    except (TypeError, ValueError):
+        return 640
+    return max(160, (v // 32) * 32)
+
+
 def fall_detector_mode() -> str:
     """Which bbox fall rule runs: "v1" (default) or "v2".
 

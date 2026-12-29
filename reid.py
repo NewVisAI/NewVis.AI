@@ -7,6 +7,9 @@ import cv2
 import numpy as np
 
 import inference_config
+
+# Per-detection, per-frame match logging (thousands of lines/s at scale). Opt-in.
+_VERBOSE = os.environ.get("SENTINEL_VERBOSE_TRACKING") == "1"
 from event import normalize_object_type
 
 STRONG_REID_THRESHOLD = 0.80
@@ -516,6 +519,8 @@ class GlobalIdentityManager:
         final_score: float,
         decision: str,
     ) -> None:
+        if not _VERBOSE:
+            return
         print(
             "[DEBUG MATCH]\n"
             f"GID: {candidate_gid}\n"
@@ -631,11 +636,12 @@ class GlobalIdentityManager:
 
         existing_global_id = self.track_id_to_global_id.get(local_key)
         if self._is_valid_global_id(existing_global_id):
-            print(
-                "[MATCH FOUND] "
-                f"GID {existing_global_id} reused for camera {camera_id} track {track_id} "
-                "(existing local track)"
-            )
+            if _VERBOSE:
+                print(
+                    "[MATCH FOUND] "
+                    f"GID {existing_global_id} reused for camera {camera_id} track {track_id} "
+                    "(existing local track)"
+                )
             self._refresh_record(
                 existing_global_id,
                 object_type,

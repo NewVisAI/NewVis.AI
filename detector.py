@@ -38,6 +38,12 @@ class HumanDetector:
             # Ultralytics natively loads .tflite and .onnx using the same YOLO() call!
             self.model = YOLO(model_weights)
 
+        # Score cut-off and network input size. Defaults keep the historical
+        # behaviour (score > 0.45, Ultralytics' 640 px); both are deployment knobs
+        # because recall on small/far people depends heavily on them (MOT17).
+        self.conf_threshold = inference_config.detector_conf()
+        self.imgsz = inference_config.detector_imgsz()
+
         # Target classes (COCO dataset)
         self.TARGET_CLASSES = [0, 1, 2, 3, 5, 7]
         # 0 = person
@@ -49,7 +55,8 @@ class HumanDetector:
 
     def detect(self, frame):
         # Run inference specifying the detected device
-        results = self.model(frame, device=self.device, verbose=False)
+        results = self.model(frame, device=self.device, verbose=False, imgsz=self.imgsz,
+                             conf=min(self.conf_threshold, 0.25))
 
         detections = []
 
@@ -61,7 +68,7 @@ class HumanDetector:
                 cls_id = int(box.cls[0])
 
                 # Filter only selected classes
-                if cls_id in self.TARGET_CLASSES and conf > 0.45:
+                if cls_id in self.TARGET_CLASSES and conf > self.conf_threshold:
                     detections.append((
                         x1,
                         y1,
@@ -80,7 +87,8 @@ class HumanDetector:
         if not frames:
             return []
 
-        results = self.model(frames, device=self.device, verbose=False)
+        results = self.model(frames, device=self.device, verbose=False, imgsz=self.imgsz,
+                             conf=min(self.conf_threshold, 0.25))
         batch_detections = []
 
         for result in results:
@@ -91,7 +99,7 @@ class HumanDetector:
                 conf = float(box.conf[0])
                 cls_id = int(box.cls[0])
 
-                if cls_id in self.TARGET_CLASSES and conf > 0.45:
+                if cls_id in self.TARGET_CLASSES and conf > self.conf_threshold:
                     frame_dets.append((
                         x1,
                         y1,
@@ -103,4 +111,4 @@ class HumanDetector:
             batch_detections.append(frame_dets)
 
         return batch_detections
-
+

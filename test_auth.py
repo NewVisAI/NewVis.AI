@@ -14,7 +14,16 @@ from db_schema import connect_db  # noqa: E402
 class AuthTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # Own DB regardless of test order (db_schema.DB_PATH is fixed at first import).
+        import db_schema
+        cls._old_db = db_schema.DB_PATH
+        db_schema.DB_PATH = db_schema.Path(os.path.join(_TMP, "auth_test.db"))
         auth.init_users_db()
+
+    @classmethod
+    def tearDownClass(cls):
+        import db_schema
+        db_schema.DB_PATH = cls._old_db
 
     def setUp(self):
         auth._failed_attempts.clear()
@@ -48,16 +57,15 @@ class AuthTests(unittest.TestCase):
 
     def test_production_refuses_default_passwords(self):
         os.environ["SENTINEL_PRODUCTION"] = "1"
-        old = os.environ.get("SENTINEL_DB_PATH")
+        import db_schema
+        old = db_schema.DB_PATH
         try:
-            import db_schema
             db_schema.DB_PATH = db_schema.Path(os.path.join(_TMP, "fresh.db"))
             with self.assertRaises(RuntimeError):
                 auth.init_users_db()
         finally:
             os.environ.pop("SENTINEL_PRODUCTION")
-            import db_schema
-            db_schema.DB_PATH = db_schema.Path(old)
+            db_schema.DB_PATH = old
 
 
 if __name__ == "__main__":
