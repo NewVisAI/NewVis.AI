@@ -64,6 +64,8 @@ V2_MAX_SAMPLES = 120              # memory bound (1.5 s at 80 Hz)
 V2_HEIGHT_COLLAPSE_MAX = 0.6      # latest height <= 60% of the standing height
 V2_TOP_DROP_MIN = 0.3             # head drops >= 30% of the standing height
 V2_TOP_DROP_HIGH = 0.6            # very clear collapse = start at "high"
+V2_EMA_ALPHA = 0.5                # lighter smoothing than v1: at 0.25 the box height lags
+                                  # ~0.2 s behind a real fall (UR Fall dev split: 10/15 -> 14/15)
 
 # Confidence thresholds — how the bbox drop ratio alone maps to a class
 # before pose/stillness augmentation. Both signals can promote up one step.
@@ -142,13 +144,14 @@ def check_fall(
 
     # EMA smoothing before the sample enters the sliding window.
     smoothed = _smoothed.get(track_key)
+    alpha = V2_EMA_ALPHA if v2 else EMA_ALPHA
     if smoothed is None:
         smoothed = {"ratio": ratio, "cy": centroid_y, "h": height}
     else:
         smoothed = {
-            "ratio": EMA_ALPHA * ratio + (1.0 - EMA_ALPHA) * smoothed["ratio"],
-            "cy": EMA_ALPHA * centroid_y + (1.0 - EMA_ALPHA) * smoothed["cy"],
-            "h": EMA_ALPHA * height + (1.0 - EMA_ALPHA) * smoothed["h"],
+            "ratio": alpha * ratio + (1.0 - alpha) * smoothed["ratio"],
+            "cy": alpha * centroid_y + (1.0 - alpha) * smoothed["cy"],
+            "h": alpha * height + (1.0 - alpha) * smoothed["h"],
         }
     _smoothed[track_key] = smoothed
 
