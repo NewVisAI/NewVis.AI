@@ -253,6 +253,19 @@ class FallDetectorV2Tests(unittest.TestCase):
             boxes.append((t, (100, 400 - h, 100 + w, 400)))
         self.assertEqual(self._count("v2", boxes), 0)
 
+    def test_v2_survives_tracker_id_switch_mid_fall(self):
+        # Seen on UR Fall fall-01: ByteTrack drops the track as the box turns
+        # horizontal and re-spawns a new track id; Re-ID keeps the same GID.
+        os.environ["FALL_DETECTOR"] = "v2"
+        inference_config.reload()
+        reset_fall_state()
+        hits = 0
+        for t, b in _in_place_fall_boxes(15):
+            track_id = 1 if t < 3.4 else 2
+            if check_fall((9, track_id), 11, b, t):
+                hits += 1
+        self.assertEqual(hits, 1)
+
     def test_v2_details_report_detector_and_ratios(self):
         os.environ["FALL_DETECTOR"] = "v2"
         inference_config.reload()

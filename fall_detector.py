@@ -131,6 +131,15 @@ def check_fall(
     """
     ratio, centroid_y, height = _bbox_metrics(bbox)
 
+    import inference_config
+    v2 = inference_config.fall_detector_mode() == "v2"
+    if v2 and isinstance(global_id, int) and global_id > 0 and isinstance(track_key, tuple) and track_key:
+        # ByteTrack routinely drops the track at the exact moment of a fall (the
+        # box changes shape too fast for its IoU match) and re-spawns a new track
+        # id on the lying person; Re-ID keeps the Global ID. Keying history on
+        # (camera, GID) keeps the standing -> lying transition in ONE window.
+        track_key = (track_key[0], "gid", global_id)
+
     # EMA smoothing before the sample enters the sliding window.
     smoothed = _smoothed.get(track_key)
     if smoothed is None:
@@ -143,8 +152,6 @@ def check_fall(
         }
     _smoothed[track_key] = smoothed
 
-    import inference_config
-    v2 = inference_config.fall_detector_mode() == "v2"
     maxlen = V2_MAX_SAMPLES if v2 else WINDOW_SIZE
     history = _history.get(track_key)
     if history is None or history.maxlen != maxlen:
