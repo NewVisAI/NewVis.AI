@@ -118,7 +118,10 @@ Each tuned setting was chosen on a dev split and scored once on a held-out split
   - history keyed on Global ID, because ByteTrack re-spawns the track mid-fall;
   - lighter smoothing.
 - **Most held-out misses are people who end up below the frame edge**, which is the dataset's 1 m-high camera.
-- With the recommended 960/0.25 detector: _run in progress, result to be added._
+- **With the recommended 960 px / conf 0.25 detector,** v2 catches 11/15 dev and **6/15 held-out** fall clips. That's 17/30 in all, with 0/40 activity clips alerting. At the event level it scores 16 TP, 1 FP (an extra alert inside a fall clip), recall 53 % and precision 94 %.
+  - Held-out goes up from 4 to 6 and dev goes down from 14 to 11.
+  - v2's thresholds were tuned at 640 px, and with n = 15 neither change is statistically meaningful.
+  - **Detector size doesn't solve falls. Retuning v2 on more footage (or site footage) does.**
 
 ### 4c. Not measured, and why
 | Feature | Blocker | What's needed |
