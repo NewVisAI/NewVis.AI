@@ -35,7 +35,18 @@ _DEFAULT_REID_THRESHOLDS = {
     "fastreid": 0.80,
     "resnet50": 0.72,   # generic backbone, weaker separation
     "tflite": 0.62,     # INT8 Edge-TPU quantization loses precision
-    "fallback": 0.80,   # colour histogram (handled separately anyway)
+    # Colour histogram. Measured on MOT17 identities (evaluation/score_reid.py):
+    # different people score a median 0.87 and 85% of pairs clear 0.80, so 0.80 merges
+    # almost everyone. 0.97 = ~1% false-match rate. Only used by REID_MATCHER=v2.
+    "fallback": 0.97,
+}
+
+# REID_MATCHER=v2 only: the appearance floor for the soft (score-based) stage.
+# None = no soft matching for that backend (too weak to rescue with time/colour).
+# OSNet ONNX on MOT17: 0.55 = 3.9% false-match rate per candidate pair, 92% kept.
+_DEFAULT_REID_SOFT_FLOOR = {
+    "osnet": 0.55, "onnx": 0.55, "fastreid": 0.55, "resnet50": 0.60, "tflite": 0.50,
+    "fallback": None,
 }
 
 # ONNX execution providers, most-preferred first. onnxruntime silently ignores
@@ -527,6 +538,27 @@ def idle_decode_fps() -> float:
             pass
     cfg = _load().get("idle_decode_fps")
     return float(cfg) if isinstance(cfg, (int, float)) else 2.0
+
+
+def reid_matcher() -> str:
+    """Which cross-track identity matcher runs: "v1" (default) or "v2".
+
+    v1 ignores the backend: strong match at a fixed 0.80, soft floor 0.55, and the
+    strong stage returns the FIRST stored identity above 0.80 (oldest), not the most
+    similar. With the colour-histogram fallback (no ONNX file, or REID_DEFERRED=1)
+    that merges most different people. v2 uses the backend-aware strong threshold
+    (get_reid_similarity_threshold, REID_SIMILARITY_THRESHOLD now really applies), a
+    backend-aware soft floor (none for the fallback), and picks the best strong match.
+    """
+    v = str(_resolve("reid_matcher", "REID_MATCHER", "v1")).strip().lower()
+    return v if v in ("v1", "v2") else "v1"
+
+
+def get_reid_soft_floor(backend: str) -> Optional[float]:
+    override = os.environ.get("REID_SOFT_FLOOR")
+    if override not in (None, ""):
+        return None if override.strip().lower() in ("none", "off") else float(override)
+    return _DEFAULT_REID_SOFT_FLOOR.get(backend, 0.55)
 
 
 def get_reid_similarity_threshold(backend: str) -> float:

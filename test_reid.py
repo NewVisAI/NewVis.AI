@@ -1,5 +1,7 @@
+import os
 import sqlite3
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -11,6 +13,7 @@ from event import (
     init_db,
     update_session_event,
 )
+import reid
 from reid import GlobalIdentityManager
 
 
@@ -452,3 +455,54 @@ class TopologyGateTests(unittest.TestCase):
     def test_non_adjacent_cameras_blocked(self):
         topo = [{"a": 1, "b": 2, "max_transit_seconds": 20}]
         self.assertFalse(self._gate(topo, 1, 3, 1.0))
+
+
+class MatcherV2Tests(unittest.TestCase):
+    """REID_MATCHER=v2: backend-aware thresholds, best strong match, no soft stage
+    for the colour fallback."""
+
+    def _manager(self, matcher, backend="onnx"):
+        import inference_config
+        os.environ["REID_MATCHER"] = matcher
+        inference_config.reload()
+        with mock.patch.object(reid.NeuralReIDEmbedder, "_build_backend", lambda self: None):
+            emb = reid.NeuralReIDEmbedder()
+        emb.backend_name, emb.deferred, emb.embedding_size = backend, False, 4
+        with mock.patch.object(reid, "NeuralReIDEmbedder", return_value=emb):
+            m = reid.GlobalIdentityManager()
+        return m
+
+    def tearDown(self):
+        import inference_config
+        os.environ.pop("REID_MATCHER", None)
+        inference_config.reload()
+
+    @staticmethod
+    def _unit(*v):
+        a = np.array(v, dtype=np.float32)
+        return a / np.linalg.norm(a)
+
+    def _store(self, m, gid, vec, t=0.0, cam=1):
+        from collections import deque
+        m.identity_store[gid] = reid.IdentityRecord(
+            global_id=gid, object_type="person", embedding=vec, embedding_history=deque([vec]),
+            shirt_color=None, color_history=deque(), last_camera_id=cam, last_seen_time=t,
+            camera_history=[cam])
+
+    def test_v2_picks_most_similar_strong_match_not_oldest(self):
+        q = self._unit(1, 0, 0, 0)
+        for matcher, want in (("v1", 1), ("v2", 2)):
+            with self.subTest(matcher=matcher):
+                m = self._manager(matcher)
+                self._store(m, 1, self._unit(1, 0.6, 0, 0))   # sim 0.86, stored first
+                self._store(m, 2, self._unit(1, 0.1, 0, 0))   # sim 0.995
+                got = m._match_existing_identity(1, "person", q, None, 1.0)
+                self.assertEqual(got, want)
+
+    def test_v2_fallback_needs_097_and_never_soft_matches(self):
+        m = self._manager("v2", backend="fallback")
+        self.assertAlmostEqual(m.strong_threshold, 0.97)
+        self.assertIsNone(m.soft_floor)
+        q = self._unit(1, 0, 0, 0)
+        self._store(m, 1, self._unit(1, 0.4, 0, 0))           # sim 0.93: v1 would merge
+        self.assertIsNone(m._match_existing_identity(1, "person", q, None, 1.0))

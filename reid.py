@@ -484,6 +484,20 @@ class GlobalIdentityManager:
             print(f"[GlobalIdentityManager] ReID backend '{self.embedder.backend_name}' "
                   f"-> match threshold {similarity_threshold:.2f}")
         self.similarity_threshold = similarity_threshold
+        # REID_MATCHER=v2: thresholds follow the embedding actually produced. Deferred
+        # mode emits the colour fallback in the live path whatever backend loaded.
+        self.matcher = inference_config.reid_matcher()
+        live_backend = "fallback" if self.embedder.deferred else self.embedder.backend_name
+        self.live_backend = live_backend
+        if self.matcher == "v2":
+            self.strong_threshold = (
+                inference_config.get_reid_similarity_threshold(live_backend)
+                if self.embedder.deferred else self.similarity_threshold
+            )
+            self.soft_floor = inference_config.get_reid_soft_floor(live_backend)
+        else:
+            self.strong_threshold = STRONG_REID_THRESHOLD
+            self.soft_floor = MIN_SOFT_REID_SIMILARITY
         self.spatial_threshold = spatial_threshold
         self.cross_camera_similarity_threshold = (
             cross_camera_similarity_threshold or similarity_threshold
@@ -733,6 +747,8 @@ class GlobalIdentityManager:
         best_global_id = None
         best_score = float("-inf")
         best_time_diff = float("inf")
+        v2 = self.matcher == "v2"
+        best_strong_gid, best_strong_sim = None, float("-inf")
         assigned_in_same_camera_slot = self.camera_time_assignments.get(
             self._assignment_slot_key(camera_id, current_time),
             set(),
@@ -765,7 +781,14 @@ class GlobalIdentityManager:
                 )
                 continue
 
-            if reid_similarity > STRONG_REID_THRESHOLD:
+            if v2 and reid_similarity > self.strong_threshold:
+                # Collect, then take the MOST similar strong candidate (v1 returned the
+                # first one in insertion order, i.e. the oldest identity).
+                if reid_similarity > best_strong_sim:
+                    best_strong_gid, best_strong_sim = global_id, reid_similarity
+                continue
+
+            if not v2 and reid_similarity > STRONG_REID_THRESHOLD:
                 self._log_match_attempt(
                     candidate_gid=global_id,
                     reid_similarity=reid_similarity,
@@ -774,14 +797,18 @@ class GlobalIdentityManager:
                     final_score=reid_similarity,
                     decision="match(stage1_strong_reid)",
                 )
-                print(f"[STRONG MATCH] GID {global_id}")
-                print(f"[MATCH FOUND] GID {global_id}")
+                if _VERBOSE:
+                    print(f"[STRONG MATCH] GID {global_id}")
+                    print(f"[MATCH FOUND] GID {global_id}")
                 return global_id
+
+            if v2 and self.soft_floor is None:
+                continue  # backend too weak for score-based matching
 
             # Appearance floor: never let colour/time carry a soft match when the
             # two crops don't actually look alike. Prevents different people from
             # merging into one global id under the widened time window.
-            if reid_similarity < MIN_SOFT_REID_SIMILARITY:
+            if reid_similarity < (self.soft_floor if v2 else MIN_SOFT_REID_SIMILARITY):
                 self._log_match_attempt(
                     candidate_gid=global_id,
                     reid_similarity=reid_similarity,
@@ -822,7 +849,10 @@ class GlobalIdentityManager:
             best_time_diff = time_diff
             best_global_id = global_id
 
-        if best_global_id is not None:
+        if v2 and best_strong_gid is not None:
+            return best_strong_gid
+
+        if best_global_id is not None and _VERBOSE:
             print(f"[MATCH FOUND] GID {best_global_id}")
 
         return best_global_id
