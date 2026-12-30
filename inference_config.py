@@ -549,17 +549,22 @@ def idle_decode_fps() -> float:
 
 
 def reid_matcher() -> str:
-    """Which cross-track identity matcher runs: "v1" (default) or "v2".
+    """Which cross-track identity matcher runs: "v2" (default since 2026-12-30) or "v1".
 
     v1 ignores the backend: strong match at a fixed 0.80, soft floor 0.55, and the
     strong stage returns the FIRST stored identity above 0.80 (oldest), not the most
     similar. With the colour-histogram fallback (no ONNX file, or REID_DEFERRED=1)
     that merges most different people. v2 uses the backend-aware strong threshold
     (get_reid_similarity_threshold, REID_SIMILARITY_THRESHOLD now really applies), a
-    backend-aware soft floor (none for the fallback), and picks the best strong match.
+    backend-aware soft floor (none for the fallback), picks the best strong match, and
+    never lets two tracks visible in the same frame keep one GID.
+
+    MOT17 end to end (evaluation/score_reid.py e2e), IDF1 of the global id:
+    fallback v1 19.7% vs tracker alone 37.3% (v1 merges different people);
+    OSNet ONNX v1 36.7%, v2 37.7%. REID_MATCHER=v1 restores the old matcher.
     """
-    v = str(_resolve("reid_matcher", "REID_MATCHER", "v1")).strip().lower()
-    return v if v in ("v1", "v2") else "v1"
+    v = str(_resolve("reid_matcher", "REID_MATCHER", "v2")).strip().lower()
+    return v if v in ("v1", "v2") else "v2"
 
 
 def get_reid_soft_floor(backend: str) -> Optional[float]:

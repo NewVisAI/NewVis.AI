@@ -536,3 +536,18 @@ class GidConflictTests(unittest.TestCase):
         finally:
             os.environ.pop("REID_MATCHER", None)
             inference_config.reload()
+
+
+class MatcherDefaultTests(unittest.TestCase):
+    def test_v2_is_default_and_v1_still_selectable(self):
+        import inference_config
+        os.environ.pop("REID_MATCHER", None)
+        inference_config.reload()
+        self.assertEqual(inference_config.reid_matcher(), "v2")
+        os.environ["REID_MATCHER"] = "v1"
+        inference_config.reload()
+        try:
+            self.assertEqual(inference_config.reid_matcher(), "v1")
+        finally:
+            os.environ.pop("REID_MATCHER", None)
+            inference_config.reload()
