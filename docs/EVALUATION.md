@@ -100,3 +100,48 @@ everywhere. The search page shows the answer line and a warning toast.
 Relevant external evidence: that repo's port of our altercation heuristic scored **0 recall** on
 UCF-Crime and on two Pune street fights. Our `running.py` scored 0 precision and 0 recall (n=6). Both stay
 Beta. Score them with `score_events` on site footage before any demo claim.
+
+## 6. Fall detector v2: `FALL_DETECTOR=v2` (off by default)
+
+v1 (the default) fires when the box's **centroid** drops more than 0.5× the standing height within the
+last **8 samples**. Neither condition holds for an ordinary fall:
+- A person who falls in place keeps their feet on the floor line, so the centroid drops at most
+  (H − h_lying)/2, which is always under H/2. Only falls toward the camera, which move down in the image, can satisfy v1.
+- At a 30 Hz call rate, 8 samples is 0.27 s, shorter than a fall.
+
+On synthetic boxes (3 directions × 5/10/15/30 Hz × 0.4/0.8/1.2 s falls), v1 detects 6 of 36 falls and v2 detects 33 of 36.
+Neither fired on sitting, crouching, lying down slowly (4 s) or walking.
+v2 uses a **1.5 s video-time window** and needs: was upright, now horizontal, box height ≤ 60 % of
+standing height, and head (top edge) down ≥ 30 % of standing height. These are synthetic numbers only.
+Score both modes on UR Fall and site footage with `score_events` before changing the default.
+
+### UR Fall results (internal only, 2026-12-29)
+
+UR Fall Detection is for **research and non-commercial use**. Use these numbers internally and do not publish them.
+The dataset has 30 falls and 40 everyday-activity (ADL) clips, 6.6 min in all. The videos are 320×240 RGB (cam0, RGB half only) from a side-view camera about 1 m high.
+The run used the full offline pipeline (yolov8n → ByteTrack → Re-ID → events) on CPU, with Re-ID on the histogram fallback because the container had no network for OSNet weights.
+
+```
+python -m evaluation.datasets.urfall download --dest data/urfall
+python -m evaluation.datasets.urfall rgb      --dest data/urfall
+python -m evaluation.datasets.urfall labels   --dest data/urfall
+python -m evaluation.run_benchmark --videos data/urfall/rgb --gt data/urfall/labels.csv --fps 30 --out bench_out/urfall
+```
+
+v2 was tuned on the **dev** split (falls 1–15, ADL 1–20) and scored once on the **held-out test** split (falls 16–30, ADL 21–40).
+
+| | dev falls | **test falls (held out)** | all 30 falls | ADL clips with a false alarm |
+|---|---|---|---|---|
+| v1 (default today) | 0/15 | **0/15** | 0/30 | 0/40 |
+| v2 (before tuning) | 10/15 | 2/15 | 12/30 | 0/40 |
+| v2 (tuned: GID-keyed history, EMA 0.5) | 14/15 | **4/15** (27 %, Wilson 95 % CI 11–52 %) | 18/30 | 0/40 |
+
+Why the held-out split is low: in about 10 of its 11 misses the person falls (several from a chair) and ends up mostly
+**below the frame's bottom edge**. YOLO no longer detects them even at conf 0.1, so no rule based on boxes can see the fall.
+This is partly a property of the low camera, since a ceiling-mounted CCTV camera keeps the floor in view.
+It is also a real failure mode: a fall behind a desk or out of view is missed. False alarms per camera-day can't be estimated
+from 4 minutes of ADL footage, so treat "0/40 clips" as a sanity check, not a rate.
+
+Two things this run found besides the scores:
+- **v1 detects 0 of 30 real falls.** It should not stay the default once v2 passes review.
+- ByteTrack drops the track at the moment of a fall and re-spawns a new ID. Re-ID keeps the GID, so v2 keys its fall history on (camera, GID).

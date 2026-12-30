@@ -120,7 +120,9 @@ scattering `os.getenv` through the pipeline.
 Notable existing flags: `REID_DEFERRED=1` (skip live OSNet, do cross-camera matching on-demand at
 search time — 39 ms → 0.2 ms per Re-ID, but live Global-IDs become unreliable; this is a
 **product decision**, not just an optimization), `SENTINEL_TIER`, `DETECTOR_WEIGHTS`,
-`REID_SIMILARITY_THRESHOLD`.
+`REID_SIMILARITY_THRESHOLD`, `REID_MATCHER` (default `v2` since 2026-12-30: backend-aware thresholds, no
+shared GIDs; `v1` = the old matcher, which merges different people under the colour fallback), `FALL_DETECTOR`
+(`v1` default, `v2`/`v3` flagged), `DETECTOR_IMGSZ` / `DETECTOR_CONF`.
 
 ---
 

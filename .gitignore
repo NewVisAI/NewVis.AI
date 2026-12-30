@@ -10,6 +10,7 @@ venv/
 .venv-win/
 .env
 .env.*
+!.env.example
 
 # Database
 *.db
@@ -69,3 +70,8 @@ reid_crops/
 
 # Graphify generated knowledge graph (regenerate via `graphify extract`)
 graphify-out/
+
+# Public benchmark datasets and run output (internal only, never commit)
+data/
+bench_out/
+alert_clips/

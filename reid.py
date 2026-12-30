@@ -7,6 +7,9 @@ import cv2
 import numpy as np
 
 import inference_config
+
+# Per-detection, per-frame match logging (thousands of lines/s at scale). Opt-in.
+_VERBOSE = os.environ.get("SENTINEL_VERBOSE_TRACKING") == "1"
 from event import normalize_object_type
 
 STRONG_REID_THRESHOLD = 0.80
@@ -481,6 +484,24 @@ class GlobalIdentityManager:
             print(f"[GlobalIdentityManager] ReID backend '{self.embedder.backend_name}' "
                   f"-> match threshold {similarity_threshold:.2f}")
         self.similarity_threshold = similarity_threshold
+        # REID_MATCHER=v2: thresholds follow the embedding actually produced. Deferred
+        # mode emits the colour fallback in the live path whatever backend loaded.
+        self.matcher = inference_config.reid_matcher()
+        live_backend = "fallback" if self.embedder.deferred else self.embedder.backend_name
+        self.live_backend = live_backend
+        if self.matcher == "v2":
+            self.strong_threshold = (
+                inference_config.get_reid_similarity_threshold(live_backend)
+                if self.embedder.deferred else self.similarity_threshold
+            )
+            self.soft_floor = inference_config.get_reid_soft_floor(live_backend)
+        else:
+            self.strong_threshold = STRONG_REID_THRESHOLD
+            self.soft_floor = MIN_SOFT_REID_SIMILARITY
+        # v2: newly matched (not newly allocated) tracks per camera in the current
+        # frame, so an established track that claims the same GID later in the frame
+        # can push the newcomer onto a fresh id (two visible people = two ids).
+        self._slot_newcomers: Dict[int, Tuple[float, Dict[int, tuple]]] = {}
         self.spatial_threshold = spatial_threshold
         self.cross_camera_similarity_threshold = (
             cross_camera_similarity_threshold or similarity_threshold
@@ -516,6 +537,8 @@ class GlobalIdentityManager:
         final_score: float,
         decision: str,
     ) -> None:
+        if not _VERBOSE:
+            return
         print(
             "[DEBUG MATCH]\n"
             f"GID: {candidate_gid}\n"
@@ -542,7 +565,12 @@ class GlobalIdentityManager:
         except (TypeError, ValueError):
             return True
         try:
-            from camera_registry import transit_seconds
+            from camera_registry import get_topology, transit_seconds
+            # No edges configured at all -> fail open. Without this, a site that
+            # never filled in `topology` (e.g. the live cameras.json, which ships
+            # with an empty list) silently gets ZERO cross-camera matches.
+            if not get_topology():
+                return True
             allowed = transit_seconds(record_camera_id, camera_id)
         except Exception:
             return True
@@ -625,12 +653,15 @@ class GlobalIdentityManager:
         self._prune_runtime_caches(current_time)
 
         existing_global_id = self.track_id_to_global_id.get(local_key)
+        if self.matcher == "v2" and self._is_valid_global_id(existing_global_id):
+            self._resolve_gid_conflict(camera_id, track_id, existing_global_id, current_time)
         if self._is_valid_global_id(existing_global_id):
-            print(
-                "[MATCH FOUND] "
-                f"GID {existing_global_id} reused for camera {camera_id} track {track_id} "
-                "(existing local track)"
-            )
+            if _VERBOSE:
+                print(
+                    "[MATCH FOUND] "
+                    f"GID {existing_global_id} reused for camera {camera_id} track {track_id} "
+                    "(existing local track)"
+                )
             self._refresh_record(
                 existing_global_id,
                 object_type,
@@ -653,6 +684,13 @@ class GlobalIdentityManager:
             current_time,
         )
 
+        if self.matcher == "v2" and self._is_valid_global_id(matched_global_id):
+            slot_t = self._assignment_slot_key(camera_id, current_time)[1]
+            cur = self._slot_newcomers.get(camera_id)
+            if cur is None or cur[0] != slot_t:
+                cur = self._slot_newcomers[camera_id] = (slot_t, {})
+            cur[1][matched_global_id] = (track_id, embedding, shirt_color, object_type)
+
         if not self._is_valid_global_id(matched_global_id):
             matched_global_id = self._allocate_global_id()
             print(
@@ -672,6 +710,25 @@ class GlobalIdentityManager:
         self.track_id_to_global_id[local_key] = matched_global_id
         self._mark_camera_time_assignment(camera_id, current_time, matched_global_id)
         return matched_global_id
+
+    def _resolve_gid_conflict(self, camera_id: int, track_id: int, gid: int, current_time: float) -> None:
+        """An established track is claiming `gid`, which a NEW track was matched to
+        earlier in this same frame. Both people are on screen, so they cannot be one
+        identity: the established track keeps the id, the newcomer gets a fresh one
+        from the next frame on. (v1 let both keep it until one track ended: on
+        MOT17-02 that was 166 of 300 frames with a shared id.)"""
+        slot_t = self._assignment_slot_key(camera_id, current_time)[1]
+        cur = self._slot_newcomers.get(camera_id)
+        if cur is None or cur[0] != slot_t:
+            return
+        info = cur[1].get(gid)
+        if info is None or info[0] == track_id:
+            return
+        newcomer_track, emb, color, obj = info
+        fresh = self._allocate_global_id()
+        self.track_id_to_global_id[(camera_id, newcomer_track)] = fresh
+        self._refresh_record(fresh, obj, emb, color, camera_id, current_time)
+        del cur[1][gid]
 
     def _assignment_slot_key(self, camera_id: int, current_time: float) -> Tuple[int, float]:
         return camera_id, round(float(current_time), 3)
@@ -722,6 +779,8 @@ class GlobalIdentityManager:
         best_global_id = None
         best_score = float("-inf")
         best_time_diff = float("inf")
+        v2 = self.matcher == "v2"
+        best_strong_gid, best_strong_sim = None, float("-inf")
         assigned_in_same_camera_slot = self.camera_time_assignments.get(
             self._assignment_slot_key(camera_id, current_time),
             set(),
@@ -754,7 +813,14 @@ class GlobalIdentityManager:
                 )
                 continue
 
-            if reid_similarity > STRONG_REID_THRESHOLD:
+            if v2 and reid_similarity > self.strong_threshold:
+                # Collect, then take the MOST similar strong candidate (v1 returned the
+                # first one in insertion order, i.e. the oldest identity).
+                if reid_similarity > best_strong_sim:
+                    best_strong_gid, best_strong_sim = global_id, reid_similarity
+                continue
+
+            if not v2 and reid_similarity > STRONG_REID_THRESHOLD:
                 self._log_match_attempt(
                     candidate_gid=global_id,
                     reid_similarity=reid_similarity,
@@ -763,14 +829,18 @@ class GlobalIdentityManager:
                     final_score=reid_similarity,
                     decision="match(stage1_strong_reid)",
                 )
-                print(f"[STRONG MATCH] GID {global_id}")
-                print(f"[MATCH FOUND] GID {global_id}")
+                if _VERBOSE:
+                    print(f"[STRONG MATCH] GID {global_id}")
+                    print(f"[MATCH FOUND] GID {global_id}")
                 return global_id
+
+            if v2 and self.soft_floor is None:
+                continue  # backend too weak for score-based matching
 
             # Appearance floor: never let colour/time carry a soft match when the
             # two crops don't actually look alike. Prevents different people from
             # merging into one global id under the widened time window.
-            if reid_similarity < MIN_SOFT_REID_SIMILARITY:
+            if reid_similarity < (self.soft_floor if v2 else MIN_SOFT_REID_SIMILARITY):
                 self._log_match_attempt(
                     candidate_gid=global_id,
                     reid_similarity=reid_similarity,
@@ -811,7 +881,10 @@ class GlobalIdentityManager:
             best_time_diff = time_diff
             best_global_id = global_id
 
-        if best_global_id is not None:
+        if v2 and best_strong_gid is not None:
+            return best_strong_gid
+
+        if best_global_id is not None and _VERBOSE:
             print(f"[MATCH FOUND] GID {best_global_id}")
 
         return best_global_id

@@ -35,7 +35,18 @@ _DEFAULT_REID_THRESHOLDS = {
     "fastreid": 0.80,
     "resnet50": 0.72,   # generic backbone, weaker separation
     "tflite": 0.62,     # INT8 Edge-TPU quantization loses precision
-    "fallback": 0.80,   # colour histogram (handled separately anyway)
+    # Colour histogram. Measured on MOT17 identities (evaluation/score_reid.py):
+    # different people score a median 0.87 and 85% of pairs clear 0.80, so 0.80 merges
+    # almost everyone. 0.97 = ~1% false-match rate. Only used by REID_MATCHER=v2.
+    "fallback": 0.97,
+}
+
+# REID_MATCHER=v2 only: the appearance floor for the soft (score-based) stage.
+# None = no soft matching for that backend (too weak to rescue with time/colour).
+# OSNet ONNX on MOT17: 0.55 = 3.9% false-match rate per candidate pair, 92% kept.
+_DEFAULT_REID_SOFT_FLOOR = {
+    "osnet": 0.55, "onnx": 0.55, "fastreid": 0.55, "resnet50": 0.60, "tflite": 0.50,
+    "fallback": None,
 }
 
 # ONNX execution providers, most-preferred first. onnxruntime silently ignores
@@ -360,6 +371,46 @@ def running_edge_margin_pct() -> float:
     return _running_float("RUNNING_EDGE_MARGIN_PCT", "running_edge_margin_pct", 0.05)
 
 
+def detector_conf() -> float:
+    """Detector score cut-off (DETECTOR_CONF). 0.45 = historical default."""
+    try:
+        return float(_resolve("detector_conf", "DETECTOR_CONF", 0.45))
+    except (TypeError, ValueError):
+        return 0.45
+
+
+def detector_imgsz() -> int:
+    """Detector input size in px (DETECTOR_IMGSZ, multiple of 32). 640 = Ultralytics default."""
+    try:
+        v = int(_resolve("detector_imgsz", "DETECTOR_IMGSZ", 640))
+    except (TypeError, ValueError):
+        return 640
+    return max(160, (v // 32) * 32)
+
+
+def fall_detector_mode() -> str:
+    """Which bbox fall rule runs: "v1" (default) or "v2".
+
+    v1 = 8-SAMPLE window + centroid drop > 0.5 x standing height. Geometry makes that
+    unreachable for a person who falls in place (feet stay on the floor line, so the
+    centroid drops at most (H - h_lying)/2 < H/2), and the 8-sample window shrinks to
+    0.27 s at 30 Hz. v2 = time-based window (FALL_WINDOW_S) + box-height collapse +
+    head (top-edge) drop. v3 = v2 + a pose-confirmed collapse path (falls from sitting)
+    + a bottom-edge exit path (falls toward the camera). Off by default until UR Fall /
+    site footage scores them.
+    """
+    v = str(_resolve("fall_detector", "FALL_DETECTOR", "v1")).strip().lower()
+    return v if v in ("v1", "v2", "v3") else "v1"
+
+
+def fall_v3_pose() -> bool:
+    """FALL_DETECTOR=v3 only: also run the pose-confirmed collapse path (falls from a
+    seated start). Off by default: on UR Fall dev it added no fall and one false alarm
+    (bending over), and pose cannot tell bending from a fallen torso by angle alone."""
+    v = _resolve("fall_v3_pose", "FALL_V3_POSE", False)
+    return str(v).strip().lower() in ("1", "true", "yes")
+
+
 def pose_verify_weights() -> str:
     """Weights for the fall-verification pose model. Defaults to ultralytics' pose net,
     which emits the same 17 COCO keypoints as PoseNet and reuses the YOLO stack already
@@ -495,6 +546,32 @@ def idle_decode_fps() -> float:
             pass
     cfg = _load().get("idle_decode_fps")
     return float(cfg) if isinstance(cfg, (int, float)) else 2.0
+
+
+def reid_matcher() -> str:
+    """Which cross-track identity matcher runs: "v2" (default since 2026-12-30) or "v1".
+
+    v1 ignores the backend: strong match at a fixed 0.80, soft floor 0.55, and the
+    strong stage returns the FIRST stored identity above 0.80 (oldest), not the most
+    similar. With the colour-histogram fallback (no ONNX file, or REID_DEFERRED=1)
+    that merges most different people. v2 uses the backend-aware strong threshold
+    (get_reid_similarity_threshold, REID_SIMILARITY_THRESHOLD now really applies), a
+    backend-aware soft floor (none for the fallback), picks the best strong match, and
+    never lets two tracks visible in the same frame keep one GID.
+
+    MOT17 end to end (evaluation/score_reid.py e2e), IDF1 of the global id:
+    fallback v1 19.7% vs tracker alone 37.3% (v1 merges different people);
+    OSNet ONNX v1 36.7%, v2 37.7%. REID_MATCHER=v1 restores the old matcher.
+    """
+    v = str(_resolve("reid_matcher", "REID_MATCHER", "v2")).strip().lower()
+    return v if v in ("v1", "v2") else "v2"
+
+
+def get_reid_soft_floor(backend: str) -> Optional[float]:
+    override = os.environ.get("REID_SOFT_FLOOR")
+    if override not in (None, ""):
+        return None if override.strip().lower() in ("none", "off") else float(override)
+    return _DEFAULT_REID_SOFT_FLOOR.get(backend, 0.55)
 
 
 def get_reid_similarity_threshold(backend: str) -> float:

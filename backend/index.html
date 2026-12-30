@@ -1397,6 +1397,11 @@ const State = {
 
 function authHeader() { return State.token ? ('Bearer ' + State.token) : ''; }
 function rawToken() { return State.token; }
+// /static/* (uploaded + processed footage) requires a login token; <video> can't send headers.
+function authUrl(u) {
+  if (!u || !u.startsWith('/static/')) return u;
+  return u + (u.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(rawToken());
+}
 
 // Each /api/query result carries its clip metadata nested under `.clip`
 // (why_logged, event_start_seconds, clip window, …). Merge it up so the row
@@ -2071,7 +2076,7 @@ function onProcessed(outputUrl, dbVideoPath, originalUrl) {
   if (feedImg) feedImg.remove();
   const vp = $('video-player');
   vp.style.display = '';
-  vp.src = outputUrl;
+  vp.src = authUrl(outputUrl);
   $('video-shell').style.display = 'block';
   $('playback-row').style.display = 'flex';
   switchSource('annotated');
@@ -2083,7 +2088,7 @@ function onProcessed(outputUrl, dbVideoPath, originalUrl) {
 function switchSource(which) {
   const vp = $('video-player');
   const t = vp.currentTime;
-  vp.src = which === 'original' ? State.originalUrl : State.annotatedUrl;
+  vp.src = authUrl(which === 'original' ? State.originalUrl : State.annotatedUrl);
   vp.currentTime = t;
   vp.play().catch(() => {});
   $('btn-annotated').classList.toggle('acc', which === 'annotated');

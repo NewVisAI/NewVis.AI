@@ -413,6 +413,7 @@ def update_session_event(
             frame_number=frame_number,
             frame=frame,
             bbox=(x1, y1, x1 + w, y1 + h),
+            video_time=video_time,
         )
         return "entering"
 

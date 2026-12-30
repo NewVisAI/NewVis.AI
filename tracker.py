@@ -1,5 +1,10 @@
+import os
+
 import numpy as np
 import supervision as sv
+
+# Per-frame / per-track console output costs real CPU at 300 cameras. Opt-in.
+_VERBOSE = os.environ.get("SENTINEL_VERBOSE_TRACKING") == "1"
 
 
 class PersonTracker:
@@ -14,8 +19,8 @@ class PersonTracker:
         detections format:
         [(x1, y1, x2, y2, conf, cls_id)]
         """
-        print("\n================ FRAME START ================")
-        print(f"[INFO] Total detections: {len(detections)}")
+        if _VERBOSE: print("\n================ FRAME START ================")
+        if _VERBOSE: print(f"[INFO] Total detections: {len(detections)}")
 
         if not detections:
             xyxy = np.empty((0, 4), dtype=np.float32)
@@ -34,7 +39,7 @@ class PersonTracker:
 
         # Update tracker
         tracked_detections = self.tracker.update_with_detections(sv_detections)
-        print(f"[INFO] Tracks returned: {len(tracked_detections)}")
+        if _VERBOSE: print(f"[INFO] Tracks returned: {len(tracked_detections)}")
 
         results = []
         if tracked_detections.tracker_id is not None:
@@ -43,7 +48,7 @@ class PersonTracker:
                 track_id = tracked_detections.tracker_id[i]
                 cls_id = tracked_detections.class_id[i]
 
-                print(f"[TRACK CONFIRMED] "
+                if _VERBOSE: print(f"[TRACK CONFIRMED] "
                       f"Track ID: {track_id} "
                       f"BBOX: ({int(box[0])}, {int(box[1])}, {int(box[2])}, {int(box[3])}) "
                       f"Class: {cls_id}")
@@ -57,7 +62,7 @@ class PersonTracker:
                     int(cls_id)
                 ))
 
-        print("[INFO] Final tracked objects:", len(results))
-        print("================ FRAME END ==================\n")
+        if _VERBOSE: print("[INFO] Final tracked objects:", len(results))
+        if _VERBOSE: print("================ FRAME END ==================\n")
 
         return results

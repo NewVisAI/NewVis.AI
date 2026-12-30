@@ -1,3 +1,5 @@
+import logging
+import re
 import os
 import sys
 import asyncio
@@ -68,19 +70,61 @@ from license_validator import (
 )
 
 
+_PRODUCTION = os.environ.get("SENTINEL_PRODUCTION") == "1"
+
+
+class _RedactTokenFilter(logging.Filter):
+    """Media URLs carry ?token=<session token> (img/video/ws can't send headers).
+    Keep those live credentials out of uvicorn's access log."""
+    _pat = re.compile(r"(token=)[^&\s\"']+")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.args:
+            record.args = tuple(self._pat.sub(r"\1REDACTED", a) if isinstance(a, str) else a
+                                for a in record.args)
+        if isinstance(record.msg, str):
+            record.msg = self._pat.sub(r"\1REDACTED", record.msg)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_RedactTokenFilter())
+
 app = FastAPI(
     title="Sentinel AI CCTV Web Server",
     description="Role-based web service wrapping the Sentinel AI surveillance engine",
-    version="2.0.0"
+    version="2.0.0",
+    # Production hides the endpoint map from anonymous visitors.
+    docs_url=None if _PRODUCTION else "/docs",
+    redoc_url=None if _PRODUCTION else "/redoc",
+    openapi_url=None if _PRODUCTION else "/openapi.json",
 )
+
+# The dashboard is served from this same origin, so production needs no CORS.
+# SENTINEL_CORS_ORIGINS="https://a.example,https://b.example" opts specific sites in.
+_cors_env = os.environ.get("SENTINEL_CORS_ORIGINS", "")
+_cors_origins = [o.strip() for o in _cors_env.split(",") if o.strip()] or ([] if _PRODUCTION else ["*"])
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    response = await call_next(request)
+    # Cheap, compatible hardening. (No CSP yet: the dashboard uses inline
+    # scripts/handlers, so a CSP needs nonces first.)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    # Media URLs carry ?token=, so never leak the full URL to other origins.
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    if request.url.path.startswith(("/api/", "/static/")):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
 
 # Setup directories for video storage
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -89,9 +133,33 @@ OUTPUT_DIR = os.path.join(STATIC_DIR, "outputs")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+# NOT a public StaticFiles mount: uploads/ and outputs/ hold CCTV footage of
+# students. Every file needs a valid login token (Authorization header, or
+# ?token= for <video> tags that can't send headers).
+@app.get("/static/{file_path:path}")
+def serve_static(file_path: str, token: str = "", http_request: Request = None):
+    from backend.auth import _resolve_token
+    root = os.path.realpath(STATIC_DIR)
+    target = os.path.realpath(os.path.join(root, file_path))
+    public_dir = os.path.join(root, "marketing")  # landing-page images only
+    is_public = os.path.commonpath([public_dir, target]) == public_dir
+    if not is_public:
+        raw = token
+        auth_header = http_request.headers.get("authorization", "") if http_request else ""
+        if not raw and auth_header.lower().startswith("bearer "):
+            raw = auth_header[7:].strip()
+        # Auth before existence, so anonymous callers can't probe file names.
+        if not raw or _resolve_token(raw) is None:
+            raise HTTPException(status_code=401, detail="Invalid or missing token.")
+    if os.path.commonpath([root, target]) != root or not os.path.isfile(target):
+        raise HTTPException(status_code=404, detail="Not found.")
+    return FileResponse(target)
+
 
 active_processing_tasks = {}
+
+ALLOWED_UPLOAD_EXTS = {".mp4", ".avi", ".mov", ".mkv", ".m4v", ".webm"}
+MAX_UPLOAD_MB = int(os.environ.get("SENTINEL_MAX_UPLOAD_MB", "4096"))
 
 
 def _require_feature(feature: str) -> None:
@@ -222,7 +290,11 @@ async def startup_tasks():
     global _main_loop
     _main_loop = asyncio.get_running_loop()
 
-    # 1. Auth + alert + audit storage
+    # 1. Event schema (events, tracking, sessions ...) + auth + alert + audit storage.
+    #    Without the event schema a fresh install 500s on every dashboard page
+    #    until the first video has been processed.
+    from event import init_db as init_event_db
+    init_event_db()
     init_users_db()
     alerts.init_alerts_db()
     init_audit_db()
@@ -586,9 +658,22 @@ def _ensure_leads_table(conn) -> None:
     )
 
 
+_lead_hits: dict = {}
+LEADS_PER_IP_PER_HOUR = 10
+
+
 @app.post("/api/leads")
 def create_lead(lead: LeadRequest, http_request: Request = None):
     """Public endpoint — the marketing site posts callback requests here."""
+    ip = _client_ip(http_request) or "?"
+    now = time.time()
+    recent = [t for t in _lead_hits.get(ip, []) if now - t < 3600]
+    if len(recent) >= LEADS_PER_IP_PER_HOUR:
+        raise HTTPException(status_code=429, detail="Too many requests. Please try again later.")
+    recent.append(now)
+    _lead_hits[ip] = recent
+    if len(_lead_hits) > 10000:  # bound memory under a spray of source IPs
+        _lead_hits.clear()
     # Honeypot: silently accept bot submissions without storing them.
     if (lead.website or "").strip():
         return {"ok": True}
@@ -652,15 +737,34 @@ def list_leads():
 
 @app.post("/api/upload", dependencies=[Depends(require_roles("tech"))])
 async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
-    filename = file.filename
-    clean_name = "".join(c for c in filename if c.isalnum() or c in (".", "_", "-"))
+    filename = file.filename or ""
+    clean_name = "".join(c for c in os.path.basename(filename) if c.isalnum() or c in (".", "_", "-"))
+    stem, ext = os.path.splitext(clean_name)
+    if not stem.strip(".") or ext.lower() not in ALLOWED_UPLOAD_EXTS:
+        raise HTTPException(status_code=400,
+                            detail=f"Upload a video file ({', '.join(sorted(ALLOWED_UPLOAD_EXTS))}).")
+    # Never overwrite earlier footage: an existing name gets a numeric suffix.
+    n = 1
+    while os.path.exists(os.path.join(UPLOAD_DIR, clean_name)):
+        clean_name = f"{stem}_{n}{ext}"
+        n += 1
 
     file_path = os.path.join(UPLOAD_DIR, clean_name)
     output_filename = f"processed_{clean_name}"
     output_path = os.path.join(OUTPUT_DIR, output_filename)
 
-    with open(file_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
+    written = 0
+    limit = MAX_UPLOAD_MB * 1024 * 1024
+    try:
+        with open(file_path, "xb") as buffer:
+            while chunk := file.file.read(1024 * 1024):
+                written += len(chunk)
+                if written > limit:
+                    raise HTTPException(status_code=413, detail=f"Upload exceeds {MAX_UPLOAD_MB} MB.")
+                buffer.write(chunk)
+    except HTTPException:
+        os.remove(file_path)
+        raise
 
     # Initialize a default whole-frame zone for camera_id 1 if no zones exist yet
     try:
@@ -957,13 +1061,10 @@ def _is_allowed_video(path: str) -> bool:
     if not path or not os.path.exists(path):
         return False
     norm = os.path.normcase(os.path.abspath(path))
-    if norm.startswith(os.path.normcase(os.path.abspath(UPLOAD_DIR))):
-        return True
-    if norm.startswith(os.path.normcase(os.path.abspath(OUTPUT_DIR))):
-        return True
-    # Post-event clips written by alert_clip_recorder for live-camera alerts.
-    if norm.startswith(os.path.normcase(os.path.abspath("alert_clips"))):
-        return True
+    for allowed_dir in (UPLOAD_DIR, OUTPUT_DIR, "alert_clips"):  # alert_clips: post-event clips
+        base = os.path.normcase(os.path.abspath(allowed_dir))
+        if norm.startswith(base + os.sep):
+            return True
     for cam in camera_registry.list_cameras():
         src = camera_registry.get_camera(cam["id"]).get("source")
         if src and os.path.normcase(os.path.abspath(src)) == norm:

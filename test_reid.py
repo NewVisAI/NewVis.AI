@@ -1,5 +1,7 @@
+import os
 import sqlite3
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -11,6 +13,7 @@ from event import (
     init_db,
     update_session_event,
 )
+import reid
 from reid import GlobalIdentityManager
 
 
@@ -429,3 +432,122 @@ class PlaybackSessionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TopologyGateTests(unittest.TestCase):
+    """The cross-camera gate must not depend on whatever cameras.json is live."""
+
+    def _gate(self, topology, a, b, dt):
+        from unittest import mock
+        import camera_registry
+        manager = GlobalIdentityManager(similarity_threshold=0.8)
+        with mock.patch.object(camera_registry, "get_topology", return_value=topology):
+            return manager._cross_camera_allowed(a, b, dt)
+
+    def test_no_topology_configured_fails_open(self):
+        self.assertTrue(self._gate([], 1, 2, 5.0))
+
+    def test_adjacent_cameras_within_transit_allowed(self):
+        topo = [{"a": 1, "b": 2, "max_transit_seconds": 20}]
+        self.assertTrue(self._gate(topo, 1, 2, 10.0))
+        self.assertFalse(self._gate(topo, 1, 2, 25.0))
+
+    def test_non_adjacent_cameras_blocked(self):
+        topo = [{"a": 1, "b": 2, "max_transit_seconds": 20}]
+        self.assertFalse(self._gate(topo, 1, 3, 1.0))
+
+
+class MatcherV2Tests(unittest.TestCase):
+    """REID_MATCHER=v2: backend-aware thresholds, best strong match, no soft stage
+    for the colour fallback."""
+
+    def _manager(self, matcher, backend="onnx"):
+        import inference_config
+        os.environ["REID_MATCHER"] = matcher
+        inference_config.reload()
+        with mock.patch.object(reid.NeuralReIDEmbedder, "_build_backend", lambda self: None):
+            emb = reid.NeuralReIDEmbedder()
+        emb.backend_name, emb.deferred, emb.embedding_size = backend, False, 4
+        with mock.patch.object(reid, "NeuralReIDEmbedder", return_value=emb):
+            m = reid.GlobalIdentityManager()
+        return m
+
+    def tearDown(self):
+        import inference_config
+        os.environ.pop("REID_MATCHER", None)
+        inference_config.reload()
+
+    @staticmethod
+    def _unit(*v):
+        a = np.array(v, dtype=np.float32)
+        return a / np.linalg.norm(a)
+
+    def _store(self, m, gid, vec, t=0.0, cam=1):
+        from collections import deque
+        m.identity_store[gid] = reid.IdentityRecord(
+            global_id=gid, object_type="person", embedding=vec, embedding_history=deque([vec]),
+            shirt_color=None, color_history=deque(), last_camera_id=cam, last_seen_time=t,
+            camera_history=[cam])
+
+    def test_v2_picks_most_similar_strong_match_not_oldest(self):
+        q = self._unit(1, 0, 0, 0)
+        for matcher, want in (("v1", 1), ("v2", 2)):
+            with self.subTest(matcher=matcher):
+                m = self._manager(matcher)
+                self._store(m, 1, self._unit(1, 0.6, 0, 0))   # sim 0.86, stored first
+                self._store(m, 2, self._unit(1, 0.1, 0, 0))   # sim 0.995
+                got = m._match_existing_identity(1, "person", q, None, 1.0)
+                self.assertEqual(got, want)
+
+    def test_v2_fallback_needs_097_and_never_soft_matches(self):
+        m = self._manager("v2", backend="fallback")
+        self.assertAlmostEqual(m.strong_threshold, 0.97)
+        self.assertIsNone(m.soft_floor)
+        q = self._unit(1, 0, 0, 0)
+        self._store(m, 1, self._unit(1, 0.4, 0, 0))           # sim 0.93: v1 would merge
+        self.assertIsNone(m._match_existing_identity(1, "person", q, None, 1.0))
+
+
+class GidConflictTests(unittest.TestCase):
+    def test_v2_two_visible_tracks_never_keep_one_gid(self):
+        import inference_config
+        os.environ["REID_MATCHER"] = "v2"
+        inference_config.reload()
+        try:
+            with mock.patch.object(reid.NeuralReIDEmbedder, "_build_backend", lambda self: None):
+                emb = reid.NeuralReIDEmbedder()
+            emb.backend_name, emb.deferred, emb.embedding_size = "onnx", False, 4
+            same = np.array([1, 0, 0, 0], dtype=np.float32)
+            emb.extract = lambda frame, bbox: same          # everyone looks identical
+            with mock.patch.object(reid, "NeuralReIDEmbedder", return_value=emb):
+                m = reid.GlobalIdentityManager()
+            frame = np.zeros((100, 100, 3), np.uint8)
+            a1 = m.assign_global_id(1, 1, frame, (0, 0, 10, 20), "person", 0.0)
+            # Frame 2: a NEW track (2) is processed before the established track (1).
+            b2 = m.assign_global_id(1, 2, frame, (50, 0, 60, 20), "person", 0.1)
+            a2 = m.assign_global_id(1, 1, frame, (0, 0, 10, 20), "person", 0.1)
+            self.assertEqual(b2, a1, "scenario: the newcomer was matched onto track 1's id")
+            self.assertEqual(a2, a1)
+            # From the next frame the newcomer has its own id.
+            b3 = m.assign_global_id(1, 2, frame, (50, 0, 60, 20), "person", 0.2)
+            a3 = m.assign_global_id(1, 1, frame, (0, 0, 10, 20), "person", 0.2)
+            self.assertNotEqual(a3, b3)
+            self.assertEqual(a3, a1)
+        finally:
+            os.environ.pop("REID_MATCHER", None)
+            inference_config.reload()
+
+
+class MatcherDefaultTests(unittest.TestCase):
+    def test_v2_is_default_and_v1_still_selectable(self):
+        import inference_config
+        os.environ.pop("REID_MATCHER", None)
+        inference_config.reload()
+        self.assertEqual(inference_config.reid_matcher(), "v2")
+        os.environ["REID_MATCHER"] = "v1"
+        inference_config.reload()
+        try:
+            self.assertEqual(inference_config.reid_matcher(), "v1")
+        finally:
+            os.environ.pop("REID_MATCHER", None)
+            inference_config.reload()

@@ -13,6 +13,7 @@ and PostgreSQL, in the same database as the events/tracking tables.
 """
 
 import os
+import time
 from datetime import date, datetime, time as dt_time
 from typing import Dict, List, Optional
 
@@ -448,6 +449,10 @@ def mark_notifications_read(notification_ids: Optional[List[int]] = None, recipi
         conn.commit()
 
 
+ZONE_ALERT_COOLDOWN_S = float(os.environ.get("ZONE_ALERT_COOLDOWN_S", "60"))
+_zone_alert_last: Dict[tuple, float] = {}
+
+
 def raise_zone_alert(
     zone: Dict,
     camera_id: Optional[int],
@@ -458,10 +463,25 @@ def raise_zone_alert(
     frame_number: Optional[int] = None,
     frame=None,
     bbox=None,
+    video_time: Optional[float] = None,
 ) -> Optional[int]:
     alert = evaluate_entry_alert(zone, camera_id, global_id, object_type)
     if alert is None:
         return None
+
+    # De-duplicate: the same person re-"entering" the same zone within the
+    # cooldown is one incident, not a new alert + snapshot + principal ping.
+    # (A detection gap > 3 s closes the zone session, so without this a person
+    # loitering in a restricted area raised an alert every few seconds.)
+    # Video time when known, so offline reprocessing at >1x speed behaves the same.
+    key = (camera_id, zone.get("id"), global_id, alert.get("alert_type"))
+    now = float(video_time) if video_time is not None else time.time()
+    last = _zone_alert_last.get(key)
+    if last is not None and 0 <= now - last < ZONE_ALERT_COOLDOWN_S:
+        return None
+    _zone_alert_last[key] = now
+    if len(_zone_alert_last) > 50000:  # bound memory on very long runs
+        _zone_alert_last.clear()
 
     alert["track_id"] = track_id
     alert["video_path"] = video_path
@@ -485,6 +505,10 @@ def raise_fall_alert(
             f" (aspect ratio {details.get('aspect_ratio_before')} -> "
             f"{details.get('aspect_ratio_after')}, drop {details.get('vertical_drop_ratio')}x body height)"
         )
+        if details.get("fired_by") and details["fired_by"] != "v2":
+            how = {"v3_pose": "pose: torso horizontal after a fast collapse",
+                   "v3_bottom_exit": "fast drop out of the bottom of the frame"}
+            detail_note += f" [{how.get(details['fired_by'], details['fired_by'])}]"
 
     alert = {
         "alert_type": FALL_DETECTED,
