@@ -384,10 +384,12 @@ def fall_detector_mode() -> str:
     unreachable for a person who falls in place (feet stay on the floor line, so the
     centroid drops at most (H - h_lying)/2 < H/2), and the 8-sample window shrinks to
     0.27 s at 30 Hz. v2 = time-based window (FALL_WINDOW_S) + box-height collapse +
-    head (top-edge) drop. Off by default until UR Fall / site footage scores both.
+    head (top-edge) drop. v3 = v2 + a pose-confirmed collapse path (falls from sitting)
+    + a bottom-edge exit path (falls toward the camera). Off by default until UR Fall /
+    site footage scores them.
     """
     v = str(_resolve("fall_detector", "FALL_DETECTOR", "v1")).strip().lower()
-    return v if v in ("v1", "v2") else "v1"
+    return v if v in ("v1", "v2", "v3") else "v1"
 
 
 def pose_verify_weights() -> str:
