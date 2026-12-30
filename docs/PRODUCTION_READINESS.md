@@ -133,7 +133,8 @@ Each tuned setting was chosen on a dev split and scored once on a held-out split
 | **yolov8s 960 / conf 0.25** | **44.1 %** | 91.5 % | **38.2 %** | **43.9 %** | 374 |
 
 - **Input resolution matters more than model size here.** MOT17's people are small, so yolov8m at 640 loses to yolov8s at 960. The yolo11 family underperforms yolov8 on this data.
-- **Enable it with** `DETECTOR_WEIGHTS=models/yolov8s.pt DETECTOR_IMGSZ=960 DETECTOR_CONF=0.25`. CPU cost: see §5.
+- **Enable it with** `DETECTOR_WEIGHTS=models/yolov8s.pt DETECTOR_IMGSZ=960 DETECTOR_CONF=0.25`.
+- **CPU cost [Certain], measured on an idle 4-core box:** yolov8s 960 gives 5.0 analysed frames/s in total vs 16.3 for today's yolov8n 640. That's **about 3.2×**, so roughly 1.7 cameras per box instead of 5 at live's 3 frames/s. It's for the GPU box.
 - **The detector already fed ByteTrack's low-confidence recovery pass nothing.** The detector filtered at 0.45, and ByteTrack's second association only uses detections between 0.1 and 0.45. A lower `DETECTOR_CONF` re-enables that pass, which is part of why conf 0.25 helps without many new false tracks: new tracks still need a confidence of at least 0.55.
 - **Licence [Certain].** Ultralytics YOLO models and the library are **AGPL-3.0**. Shipping them in a closed commercial product needs an Ultralytics Enterprise licence, or a detector under a permissive licence. This applies to today's yolov8n too.
 
@@ -170,7 +171,10 @@ Each tuned setting was chosen on a dev split and scored once on a held-out split
 - **The 10 held-out misses:**
   - **3 falls from a chair** (18, 20, 26): box geometry can't separate these from sitting down.
   - **7 falls toward the camera** that end below the frame edge (21–23, 25, 27–29): the detector loses the person before the rule can fire.
-- With the yolov8s 960 detector, v3 scores: _run in progress_.
+- **With the yolov8s 960 detector,** v3 catches 14 dev and **7 held-out** falls (21/30), with **1 false alarm** in 40 activity clips (adl-22).
+  - It recovered held-out falls 20, 21 and 23, where the bigger detector keeps the person, and lost dev fall-09 and held-out fall-30.
+  - The false alarm came from the v2 rule: the box turned horizontal with no drop.
+  - With n = 15, 5 → 7 held-out isn't statistically meaningful.
 - **[Likely] More hand-written rules on 15 clips won't close the gap.** It needs a model trained for falls, or labelled footage from the school's own cameras, which are usually mounted higher than UR Fall's 1 m camera.
 
 ### 4c. Not measured, and why
@@ -233,6 +237,9 @@ OSNet x1.0 trained on MSMT17, as ONNX. This is a public third-party conversion (
 - CPU use stays near 200 % of 400 %. PyTorch already uses all 4 threads; the rest of each frame (tracking, Re-ID, zones, event logging) is single-threaded Python.
 - On CPU, batching adds no capacity. It's built for the GPU.
 - **GPU capacity is the open question for the 300-camera school.** Run `gpu_benchmark.py` and this benchmark on the RTX laptop (lever ⑤, cross-camera batching, depends on that answer).
+
+**Round 2, clean timings** (idle box, 1 / 4 cameras): yolov8n 640 = 16.3 / 15.9 frames/s total, p50 59 ms; yolov8s 960 = 5.0 / 5.3 frames/s total, p50 195 ms.
+OSNet ONNX Re-ID costs **161 ms per crop** on this 4-core CPU (fallback: 0.27 ms). The live path only embeds new tracks and every 5–30 frames, so the median added cost per frame was 0.7–5 ms. A frame where several new people appear pays about 160 ms per person.
 
 **Hot-path logging:** `PersonTracker` printed 4+ lines per frame plus one per track, and Re-ID one per person per frame plus one per match candidate. Both are now behind `SENTINEL_VERBOSE_TRACKING=1`.
 
