@@ -4,7 +4,7 @@ There is no reachable cross-camera Re-ID dataset from this environment, so this 
 the identity function on MOT17's ground-truth identities, two ways:
 
   crops  Embedding quality only. Crops of every labelled person (visibility >= 0.6,
-         height >= 96 px at GT resolution), sampled every 0.5 s. Reports:
+         height >= 96 px at GT resolution), sampled every 1 s, at most 12 per identity. Reports:
            - retrieval: rank-1 / mAP, with each identity's first crop as the query and
              every crop >= 2 s later as the gallery (all identities in the sequence,
              plus every other sequence's crops as distractors);
@@ -38,7 +38,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from evaluation.score_mot import SEQS, _iou, _load_gt  # noqa: E402
 
-SAMPLE_S = 0.5
+SAMPLE_S = 1.0
+MAX_PER_ID = 12
 MIN_H = 96
 MIN_VIS = 0.6
 GAP_S = 2.0
@@ -78,11 +79,13 @@ def collect_crops(dest, seqs):
         seq_dir, gt_w, fps = _seq_info(dest, seq)
         rows = np.loadtxt(os.path.join(seq_dir, "gt", "gt.txt"), delimiter=",")
         step = max(1, int(round(SAMPLE_S * fps)))
-        want = {}
+        want, per_id = {}, {}
         for r in rows:
             f, tid, x, y, w, h, flag, cls, vis = int(r[0]), int(r[1]), *r[2:6], int(r[6]), int(r[7]), r[8]
             if cls == 1 and flag == 1 and vis >= MIN_VIS and h >= MIN_H and (f - 1) % step == 0:
-                want.setdefault(f, []).append((tid, x, y, w, h))
+                if per_id.get(tid, 0) < MAX_PER_ID:
+                    per_id[tid] = per_id.get(tid, 0) + 1
+                    want.setdefault(f, []).append((tid, x, y, w, h))
         cap = cv2.VideoCapture(os.path.join(dest, "videos", f"{seq}.webm"))
         sc = float(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) / gt_w
         f = 0
@@ -95,7 +98,9 @@ def collect_crops(dest, seqs):
                 x1, y1 = max(0, int(x * sc)), max(0, int(y * sc))
                 x2, y2 = min(frame.shape[1], int((x + w) * sc)), min(frame.shape[0], int((y + h) * sc))
                 if x2 - x1 >= 8 and y2 - y1 >= 16:
-                    out.append((seq, int(tid), (f - 1) / fps, frame, (x1, y1, x2, y2)))
+                    # keep only the crop (the embedders take frame + bbox; the crop is the frame)
+                    crop = frame[y1:y2, x1:x2].copy()
+                    out.append((seq, int(tid), (f - 1) / fps, crop, (0, 0, x2 - x1, y2 - y1)))
         cap.release()
         print(f"[reid] {seq}: {sum(1 for c in out if c[0] == seq)} crops", flush=True)
     return out
