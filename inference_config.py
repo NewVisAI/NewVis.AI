@@ -403,6 +403,14 @@ def fall_detector_mode() -> str:
     return v if v in ("v1", "v2", "v3") else "v1"
 
 
+def fall_v3_pose() -> bool:
+    """FALL_DETECTOR=v3 only: also run the pose-confirmed collapse path (falls from a
+    seated start). Off by default: on UR Fall dev it added no fall and one false alarm
+    (bending over), and pose cannot tell bending from a fallen torso by angle alone."""
+    v = _resolve("fall_v3_pose", "FALL_V3_POSE", False)
+    return str(v).strip().lower() in ("1", "true", "yes")
+
+
 def pose_verify_weights() -> str:
     """Weights for the fall-verification pose model. Defaults to ultralytics' pose net,
     which emits the same 17 COCO keypoints as PoseNet and reuses the YOLO stack already

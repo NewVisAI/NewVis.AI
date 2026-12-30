@@ -505,6 +505,10 @@ def raise_fall_alert(
             f" (aspect ratio {details.get('aspect_ratio_before')} -> "
             f"{details.get('aspect_ratio_after')}, drop {details.get('vertical_drop_ratio')}x body height)"
         )
+        if details.get("fired_by") and details["fired_by"] != "v2":
+            how = {"v3_pose": "pose: torso horizontal after a fast collapse",
+                   "v3_bottom_exit": "fast drop out of the bottom of the frame"}
+            detail_note += f" [{how.get(details['fired_by'], details['fired_by'])}]"
 
     alert = {
         "alert_type": FALL_DETECTED,

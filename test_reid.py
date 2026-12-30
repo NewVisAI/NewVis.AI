@@ -506,3 +506,33 @@ class MatcherV2Tests(unittest.TestCase):
         q = self._unit(1, 0, 0, 0)
         self._store(m, 1, self._unit(1, 0.4, 0, 0))           # sim 0.93: v1 would merge
         self.assertIsNone(m._match_existing_identity(1, "person", q, None, 1.0))
+
+
+class GidConflictTests(unittest.TestCase):
+    def test_v2_two_visible_tracks_never_keep_one_gid(self):
+        import inference_config
+        os.environ["REID_MATCHER"] = "v2"
+        inference_config.reload()
+        try:
+            with mock.patch.object(reid.NeuralReIDEmbedder, "_build_backend", lambda self: None):
+                emb = reid.NeuralReIDEmbedder()
+            emb.backend_name, emb.deferred, emb.embedding_size = "onnx", False, 4
+            same = np.array([1, 0, 0, 0], dtype=np.float32)
+            emb.extract = lambda frame, bbox: same          # everyone looks identical
+            with mock.patch.object(reid, "NeuralReIDEmbedder", return_value=emb):
+                m = reid.GlobalIdentityManager()
+            frame = np.zeros((100, 100, 3), np.uint8)
+            a1 = m.assign_global_id(1, 1, frame, (0, 0, 10, 20), "person", 0.0)
+            # Frame 2: a NEW track (2) is processed before the established track (1).
+            b2 = m.assign_global_id(1, 2, frame, (50, 0, 60, 20), "person", 0.1)
+            a2 = m.assign_global_id(1, 1, frame, (0, 0, 10, 20), "person", 0.1)
+            self.assertEqual(b2, a1, "scenario: the newcomer was matched onto track 1's id")
+            self.assertEqual(a2, a1)
+            # From the next frame the newcomer has its own id.
+            b3 = m.assign_global_id(1, 2, frame, (50, 0, 60, 20), "person", 0.2)
+            a3 = m.assign_global_id(1, 1, frame, (0, 0, 10, 20), "person", 0.2)
+            self.assertNotEqual(a3, b3)
+            self.assertEqual(a3, a1)
+        finally:
+            os.environ.pop("REID_MATCHER", None)
+            inference_config.reload()

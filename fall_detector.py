@@ -43,6 +43,7 @@ Call reset_fall_state() wherever the rest of the runtime state is reset
 """
 
 import collections
+import os
 from typing import Dict, Optional, Tuple
 
 WINDOW_SIZE = 8
@@ -80,7 +81,8 @@ V3_POSE_MAX_CHECKS = 10           # bound the pose cost of any one candidate
 V3_CONFIRM_S = 2.5                # candidate expires if not confirmed by then
 V3_STOOD_UP_H = 0.8               # height back above 80% = they got up, drop the candidate
 V3_EXIT_TOP_MIN = 0.5             # bottom-exit path: head drops >= 50% of standing height
-V3_EXIT_MAX_S = 0.8               # ... in under 0.8 s
+V3_EXIT_MAX_S = 0.6               # ... in under 0.6 s. UR Fall dev: fall-07 took 0.40 s,
+                                  # deliberately getting down on the floor (adl-32) 0.80 s
 V3_EXIT_H_MAX = 0.85              # ... and the box has started to shrink
 V3_EDGE_FRAC = 0.015              # "touching the bottom edge" = within 1.5% of frame height
 
@@ -312,9 +314,17 @@ def _v3_check(track_key, history, half, was_standing, frame, bbox, now):
             and top_drop >= V3_EXIT_TOP_MIN and h_ratio <= V3_EXIT_H_MAX
             and now - drop_started(0.15) <= V3_EXIT_MAX_S):
         _v3_candidates.pop(track_key, None)
+        if os.environ.get("SENTINEL_FALL_DEBUG") == "1":
+            print(f"[fall-v3-exit] t={now:.2f} onset15={drop_started(0.15):.2f} top_drop={top_drop:.2f} "
+                  f"h={h_ratio:.2f} bot={cur['bot']:.0f}/{frame_h}", flush=True)
         return "v3_bottom_exit", {"top_drop_ratio_raw": round(top_drop, 2), "height_ratio_raw": round(h_ratio, 2)}
 
     # Path 2: fast collapse (any start posture) confirmed by pose: torso horizontal.
+    # Opt-in (FALL_V3_POSE=1): on UR Fall dev it caught no fall that v2 missed and fired
+    # on a person bending over to pick something up (adl-05).
+    import inference_config
+    if not inference_config.fall_v3_pose():
+        return None, {}
     cand = _v3_candidates.get(track_key)
     if (cand is None and h_ratio <= V3_COLLAPSE_H_MAX and top_drop >= V3_COLLAPSE_TOP_MIN
             and now - drop_started(0.1) <= V3_FAST_S):
@@ -335,6 +345,9 @@ def _v3_check(track_key, history, half, was_standing, frame, bbox, now):
     except Exception:
         return None, {}
     cand["best"] = max(cand["best"], float(pv.get("pose_confidence") or 0.0))
+    if os.environ.get("SENTINEL_FALL_DEBUG") == "1":
+        print(f"[fall-v3] t={now:.2f} cand_t={cand['t']:.2f} pose={pv.get('pose_confidence')} "
+              f"top_drop={top_drop:.2f} h={h_ratio:.2f} onset={drop_started(0.1):.2f}", flush=True)
     if pv.get("pose_verified") is True:
         cand["hits"] += 1
     if cand["hits"] >= V3_POSE_HITS:

@@ -498,6 +498,10 @@ class GlobalIdentityManager:
         else:
             self.strong_threshold = STRONG_REID_THRESHOLD
             self.soft_floor = MIN_SOFT_REID_SIMILARITY
+        # v2: newly matched (not newly allocated) tracks per camera in the current
+        # frame, so an established track that claims the same GID later in the frame
+        # can push the newcomer onto a fresh id (two visible people = two ids).
+        self._slot_newcomers: Dict[int, Tuple[float, Dict[int, tuple]]] = {}
         self.spatial_threshold = spatial_threshold
         self.cross_camera_similarity_threshold = (
             cross_camera_similarity_threshold or similarity_threshold
@@ -649,6 +653,8 @@ class GlobalIdentityManager:
         self._prune_runtime_caches(current_time)
 
         existing_global_id = self.track_id_to_global_id.get(local_key)
+        if self.matcher == "v2" and self._is_valid_global_id(existing_global_id):
+            self._resolve_gid_conflict(camera_id, track_id, existing_global_id, current_time)
         if self._is_valid_global_id(existing_global_id):
             if _VERBOSE:
                 print(
@@ -678,6 +684,13 @@ class GlobalIdentityManager:
             current_time,
         )
 
+        if self.matcher == "v2" and self._is_valid_global_id(matched_global_id):
+            slot_t = self._assignment_slot_key(camera_id, current_time)[1]
+            cur = self._slot_newcomers.get(camera_id)
+            if cur is None or cur[0] != slot_t:
+                cur = self._slot_newcomers[camera_id] = (slot_t, {})
+            cur[1][matched_global_id] = (track_id, embedding, shirt_color, object_type)
+
         if not self._is_valid_global_id(matched_global_id):
             matched_global_id = self._allocate_global_id()
             print(
@@ -697,6 +710,25 @@ class GlobalIdentityManager:
         self.track_id_to_global_id[local_key] = matched_global_id
         self._mark_camera_time_assignment(camera_id, current_time, matched_global_id)
         return matched_global_id
+
+    def _resolve_gid_conflict(self, camera_id: int, track_id: int, gid: int, current_time: float) -> None:
+        """An established track is claiming `gid`, which a NEW track was matched to
+        earlier in this same frame. Both people are on screen, so they cannot be one
+        identity: the established track keeps the id, the newcomer gets a fresh one
+        from the next frame on. (v1 let both keep it until one track ended: on
+        MOT17-02 that was 166 of 300 frames with a shared id.)"""
+        slot_t = self._assignment_slot_key(camera_id, current_time)[1]
+        cur = self._slot_newcomers.get(camera_id)
+        if cur is None or cur[0] != slot_t:
+            return
+        info = cur[1].get(gid)
+        if info is None or info[0] == track_id:
+            return
+        newcomer_track, emb, color, obj = info
+        fresh = self._allocate_global_id()
+        self.track_id_to_global_id[(camera_id, newcomer_track)] = fresh
+        self._refresh_record(fresh, obj, emb, color, camera_id, current_time)
+        del cur[1][gid]
 
     def _assignment_slot_key(self, camera_id: int, current_time: float) -> Tuple[int, float]:
         return camera_id, round(float(current_time), 3)

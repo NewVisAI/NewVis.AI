@@ -288,6 +288,7 @@ class FallDetectorV3Tests(unittest.TestCase):
 
     def setUp(self):
         os.environ["FALL_DETECTOR"] = "v3"
+        os.environ["FALL_V3_POSE"] = "1"   # the pose path is opt-in; these tests cover it
         os.environ["POSE_VERIFY"] = "0"
         inference_config.reload()
         reset_fall_state()
@@ -296,9 +297,26 @@ class FallDetectorV3Tests(unittest.TestCase):
 
     def tearDown(self):
         os.environ.pop("FALL_DETECTOR", None)
+        os.environ.pop("FALL_V3_POSE", None)
         os.environ.pop("POSE_VERIFY", None)
         inference_config.reload()
         reset_fall_state()
+
+    def test_pose_path_is_off_by_default(self):
+        os.environ.pop("FALL_V3_POSE")
+        inference_config.reload()
+        fired, calls = self._run(self._seated_fall(), pose_conf=0.9)
+        self.assertEqual((fired, calls), ([], []))
+
+    def test_slow_controlled_descent_to_bottom_edge_is_not_a_fall(self):
+        # adl-32: deliberately getting down to the floor reaches the edge in ~0.8 s.
+        boxes = []
+        for i in range(60):
+            t = i / 15
+            p = 0.0 if t < 1.0 else min(1.0, (t - 1.0) / 0.9)
+            boxes.append((t, (100, int(80 + 75 * p), int(140 + 20 * p), int(min(239, 200 + 45 * p)))))
+        fired, _ = self._run(boxes)
+        self.assertEqual(fired, [])
 
     def _run(self, boxes, pose_conf=0.0):
         import pose_verify
