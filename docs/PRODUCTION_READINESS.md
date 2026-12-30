@@ -1,6 +1,6 @@
 # Production readiness report: Sentinel / NewVis.AI
 
-**Date:** 2026-12-29 · **Branch:** `claude/confident-pasteur-u29fv6` (PR #7) · **Test box:** 4-core CPU, no GPU, Linux, Python 3.13
+**Date:** 2026-12-29, updated 2026-12-30 (round 2: detection, falls, Re-ID) · **Branch:** `claude/confident-pasteur-u29fv6` (PR #7) · **Test box:** 4-core CPU, no GPU, Linux, Python 3.13
 
 ## Verdict
 
@@ -14,14 +14,24 @@
 | Security | **Ready after this branch** | 9 real vulnerabilities found and fixed, verified against a live server. The 3 remaining are process items (see §1). |
 | API / features | **Ready after this branch** | All 70 routes probed. The 500s on fresh installs are fixed. Upload → process → playback works end to end. |
 | Zones / lines / occupancy (sold as Production) | **Ready after this branch** | They had no tests. They now have tests, plus a fix for an alert storm. |
-| Person detection + tracking | **Not ready** | It finds about 4 in 10 people in crowded scenes (MOT17 recall 35–40 %). Every count-based feature inherits this. |
-| Fall detection | **Not ready** | The shipped rule detected 0 of 30 real falls. v2 detects 18/30, but only 4/15 on held-out clips. |
-| Cross-camera Re-ID | **Unmeasured** | The production model (OSNet ONNX) and a Re-ID dataset weren't available. |
+| Person detection + tracking | **Improved, not ready** | yolov8s at 960 px lifts held-out MOT17 recall from 35 % to 44 % (MOTA 32 → 38 %). It still misses over half the people in dense crowds, and it's a GPU setting, not a CPU one. |
+| Fall detection | **Improved, not ready** | The shipped v1 rule detected 0 of 30 real falls. v3 (`FALL_DETECTOR=v3`) catches 20/30 with 0 false alarms in 40 activity clips, but only 5 of the 15 held-out falls. |
+| Re-ID (within camera) | **Fixed: default changed** | Three matcher bugs fixed and `REID_MATCHER=v2` is now the default. Without the OSNet file, the old matcher **halved** identity accuracy (IDF1 37.7 → 18.3 %). |
+| Cross-camera Re-ID | **Unmeasured** | No multi-camera dataset is reachable from here. The embedding itself is measured: OSNet rank-1 77 %, mAP 75 %. |
 | Real-time capacity | **Not ready on CPU** | About 5 cameras per 4-core box. A 300-camera school needs the GPU numbers, which are still pending. |
 | Reliability | **Partial** | No leak in 10 min, and a frame-dropping race is fixed. A 24–72 h soak hasn't been done. |
 
-Unit tests: **131 pass** (14 modules before this work; 4 added: `test_auth`, `test_zones_lines`,
+Unit tests: **144 pass** (14 modules before this work; 4 added: `test_auth`, `test_zones_lines`,
 `test_live_batching`, plus new cases in `test_fall` and `test_reid`).
+
+### What changed in round 2 (2026-12-30)
+| Area | Round 1 | Round 2 |
+|---|---|---|
+| Detection, held-out MOT17 recall / MOTA | 35.3 % / 31.7 % (yolov8n 640, today) | **44.1 % / 38.2 %** (yolov8s 960 / conf 0.25, flag) |
+| Falls, all 30 / held-out 15 / false alarms in 40 activity clips | v2: 18 / 4 / 0 | **v3: 20 / 5 / 0** |
+| Re-ID embedding (MOT17 crops) | unmeasured | OSNet rank-1 **77 %**, mAP 75 %; colour fallback rank-1 45 % |
+| Re-ID end to end, held-out IDF1 | unmeasured | tracker alone 37.7 %; fallback + old matcher **18.3 %**; fallback + new matcher 35.3 %; OSNet + new matcher 37.9 % |
+| Default changed | none | **`REID_MATCHER=v2`** (the user approved it on 2026-12-30) |
 
 ---
 
@@ -102,8 +112,30 @@ Each tuned setting was chosen on a dev split and scored once on a held-out split
 | 1280 px, conf 0.1 (best on dev, overfit) | 40.8 % | 88.5 % | 33.6 % | 39.5 % | 379 |
 
 - **What it means:** when the system reports a person, it is right 92–94 % of the time. It **misses most people in crowds**, though: headcounts read low, occupancy alerts fire late, and short appearances are lost. MOT17 is harder than a school corridor (dense street crowds, heavy occlusion), so expect better on site. That still needs to be measured on site footage.
-- **Settings alone top out near 40 %.** The real lever is a bigger detector (yolov8s/m, or a person-specific model) on GPU. Only `yolov8n.pt` is available here.
+- **Settings alone top out near 40 %.** The real lever is a bigger detector (yolov8s/m, or a person-specific model) on GPU.
 - The new knobs are `DETECTOR_IMGSZ` and `DETECTOR_CONF`. Defaults are unchanged.
+
+**Round 2: larger detectors** (official Ultralytics weights, conf 0.25). Chosen on dev (MOT17-02/04/09), then scored once on held-out:
+
+| Dev sequences 02 / 04 / 09 | Recall | Precision | MOTA | IDF1 |
+|---|---|---|---|---|
+| yolov8n 640 / conf 0.45 (today) | 27.2 % | 95.6 % | 25.7 % | 37.3 % |
+| yolov8n 960 | 37.3 % | 94.3 % | 34.8 % | 48.2 % |
+| **yolov8s 960** | **43.8 %** | 92.2 % | **39.9 %** | **53.7 %** |
+| yolov8s 640 | 33.4 % | 94.7 % | 31.4 % | 45.2 % |
+| yolov8m 640 | 30.0 % | 93.6 % | 27.8 % | 41.0 % |
+| yolo11n / 11s / 11m 640 | 24–25 % | 93–94 % | 22–23 % | 35 % |
+
+| **Held-out** sequences 05 / 10 / 11 / 13 | Recall | Precision | MOTA | IDF1 | ID switches |
+|---|---|---|---|---|---|
+| yolov8n 640 / conf 0.45 (today) | 35.3 % | 94.0 % | 31.7 % | 37.7 % | 271 |
+| yolov8n 960 / conf 0.25 | 40.1 % | 92.3 % | 35.2 % | 39.5 % | 322 |
+| **yolov8s 960 / conf 0.25** | **44.1 %** | 91.5 % | **38.2 %** | **43.9 %** | 374 |
+
+- **Input resolution matters more than model size here.** MOT17's people are small, so yolov8m at 640 loses to yolov8s at 960. The yolo11 family underperforms yolov8 on this data.
+- **Enable it with** `DETECTOR_WEIGHTS=models/yolov8s.pt DETECTOR_IMGSZ=960 DETECTOR_CONF=0.25`. CPU cost: see §5.
+- **The detector already fed ByteTrack's low-confidence recovery pass nothing.** The detector filtered at 0.45, and ByteTrack's second association only uses detections between 0.1 and 0.45. A lower `DETECTOR_CONF` re-enables that pass, which is part of why conf 0.25 helps without many new false tracks: new tracks still need a confidence of at least 0.55.
+- **Licence [Certain].** Ultralytics YOLO models and the library are **AGPL-3.0**. Shipping them in a closed commercial product needs an Ultralytics Enterprise licence, or a detector under a permissive licence. This applies to today's yolov8n too.
 
 ### 4b. Fall detection: UR Fall (30 falls, 40 activity clips)
 | | Held-out falls | All falls | Activity clips with a false alarm |
@@ -123,14 +155,67 @@ Each tuned setting was chosen on a dev split and scored once on a held-out split
   - v2's thresholds were tuned at 640 px, and with n = 15 neither change is statistically meaningful.
   - **Detector size doesn't solve falls. Retuning v2 on more footage (or site footage) does.**
 
+**Round 2: v3** (`FALL_DETECTOR=v3`), tuned on dev falls 1–15 plus activity clips. Held-out falls 16–30 were scored once, with the rules frozen:
+
+| Default detector (yolov8n 640) | Dev 1–15 | **Held-out 16–30** | All 30 | False alarms, 40 activity clips |
+|---|---|---|---|---|
+| v1 (shipped default) | 0 | 0 | 0 | 0 |
+| v2 | 14 | 4 | 18 | 0 |
+| **v3** | **15** | **5** | **20** (recall 67 %, CI 49–81 %) | **0** (precision 100 %) |
+
+- **v3 = v2 plus a "bottom-edge exit" path,** for a person who falls toward the camera. The box never turns horizontal, and the body leaves through the bottom of the frame. The rule: the person was standing, the head dropped at least 50 % of body height within 0.6 s, and the box reached the bottom edge.
+  - It fired in 8 clips and caught held-out fall-19 and dev fall-07, which v2 missed.
+  - The 0.6 s limit comes from dev: fall-07 took 0.40 s, while a man deliberately getting down onto the floor (adl-32) took 0.80 s and had triggered it at 0.8 s.
+- **A pose-confirmed path failed on dev and is off** (`FALL_V3_POSE=1` to opt in). It caught no extra fall and fired on a man bending over to pick something up (adl-05). Torso angle alone can't separate bending from a fallen torso.
+- **The 10 held-out misses:**
+  - **3 falls from a chair** (18, 20, 26): box geometry can't separate these from sitting down.
+  - **7 falls toward the camera** that end below the frame edge (21–23, 25, 27–29): the detector loses the person before the rule can fire.
+- With the yolov8s 960 detector, v3 scores: _run in progress_.
+- **[Likely] More hand-written rules on 15 clips won't close the gap.** It needs a model trained for falls, or labelled footage from the school's own cameras, which are usually mounted higher than UR Fall's 1 m camera.
+
 ### 4c. Not measured, and why
 | Feature | Blocker | What's needed |
 |---|---|---|
-| Cross-camera Re-ID (OSNet) | `models/osnet_x1_0.onnx` isn't in the repo, and Market-1501 / DukeMTMC are behind Google Drive / Kaggle sign-ins. This box ran the colour-histogram fallback. | Upload the ONNX file plus a Re-ID set, and `evaluation.metrics.reid_metrics` scores it (CMC, mAP). |
+| Cross-camera Re-ID | No multi-camera dataset is reachable (Market-1501, DukeMTMC, WILDTRACK are behind Google Drive / Kaggle / EPFL). §4d measures within-camera identity instead. | Two cameras on site, a corridor hand-off, 30 min labelled |
 | Running, loitering timing | No public dataset matches | 2–3 h of labelled site footage via `evaluation.score_events` |
 | Violence / altercation | RWF-2000 needs a request form | Request access, or use site footage |
 | Dress code | Hard-coded 3 RGB colours | The school's uniform colours, then site footage |
 | NL search | No coverage list | A list of 50–100 real staff questions with expected answers |
+
+### 4d. Re-ID (round 2): `evaluation/score_reid.py`
+OSNet x1.0 trained on MSMT17, as ONNX. This is a public third-party conversion (PINTO0309) of the MIT-licensed torchreid weights, because the official weights are on Google Drive. **For production, use your own `models/osnet_x1_0.onnx` and check it scores the same here.**
+
+**Embedding quality.** MOT17 ground-truth people across 7 sequences: 183 identities, 1 crop per second, up to 12 per identity. Queries look ≥ 2 s ahead, with every other sequence as distractors. Pairs are the ones the live matcher compares (same camera, 1–20 s apart).
+
+| | Colour fallback | OSNet ONNX |
+|---|---|---|
+| Rank-1 / mAP | 45 % / 41 % | **77 % / 75 %** |
+| ROC-AUC | 0.89 | **0.985** |
+| Median similarity, same / different person | 0.97 / **0.87** | 0.76 / 0.36 |
+| Different-person pairs above the old fixed 0.80 cut-off | **85 %** | 0.04 % |
+| Same-person pairs kept at a 1 % false-match rate (cut-off) | 45 % (0.97) | 82 % (0.63) |
+
+**Three matcher bugs, fixed in `REID_MATCHER=v2`, now the default:**
+1. **The threshold setting was dead.** The backend-aware `REID_SIMILARITY_THRESHOLD` was computed and printed, but matching used hard-coded 0.80 / 0.55 for every backend, including the colour fallback, whose different-person median is 0.87.
+2. **The oldest identity won.** The strong-match stage returned the first identity over 0.80, i.e. the oldest, not the most similar.
+3. **Two people on screen could share one Global ID.** A new track matched onto a visible person's ID kept it for as long as both tracks lived.
+
+**End to end** (detector → ByteTrack → identity manager, scored on the Global ID):
+
+| Held-out sequences 05 / 10 / 11 / 13 | IDF1 | ID precision | ID switches | Frames where 2 visible people share a GID |
+|---|---|---|---|---|
+| Tracker alone (no Re-ID) | 37.7 % | 69.1 % | 271 | n/a |
+| Colour fallback, old matcher | **18.3 %** | 42.1 % | 192 | 872 |
+| Colour fallback, new matcher | 35.3 % | 65.5 % | 209 | 90 |
+| OSNet, old matcher | 38.0 % | 73.8 % | 191 | 367 |
+| **OSNet, new matcher (default)** | 37.9 % | 71.2 % | 206 | **183** |
+
+(Dev sequences 02 / 04 / 09 show the same pattern: fallback old 19.7 % → new 37.5 %; OSNet old 36.7 % → new 37.7 %; tracker alone 37.3 %.)
+
+- **[Certain] Any site running without the OSNet file, or with `REID_DEFERRED=1`, was merging different people under one ID.** That corrupts person search, trajectories and per-person alerts. The new matcher stops it.
+- **[Certain] With OSNet, the old and new matchers are equivalent on IDF1.** The new one halves shared-ID frames but has slightly more ID switches. The remaining shared-ID frames come from two *established* tracks holding one ID, which this fix doesn't cover.
+- **[Likely] Within one camera, Re-ID adds little over ByteTrack.** Its value is cross-camera hand-off, which is still unmeasured.
+- **The OSNet file must be present.** Without it, Re-ID now does no harm but adds no value either.
 
 ---
 
@@ -168,12 +253,13 @@ Known growth risk: `event.sessions[*]["frames"]` appends every frame number for 
 
 1. **Merge PR #7.** It contains all the fixes above.
 2. **Set `SENTINEL_PRODUCTION=1`** with real passwords, put TLS in front, and swap the license signing key.
-3. **Decide the detector:** 960 px / conf 0.25 (`DETECTOR_IMGSZ`, `DETECTOR_CONF`) gives +5 recall points for about 40 % less CPU capacity. On GPU, try yolov8s/m.
-4. **Make fall v2 the default** (v1 detects 0/30), after one named person signs off per `FEATURE_STATUS.md`.
-5. **Run the GPU benchmarks** to size the 300-camera deployment.
-6. **Label 2–3 h of site footage** (falls staged safely, corridor traffic) and score detection, falls, loitering and running with `evaluation.score_events`. Public datasets can't stand in for the school's own cameras.
-7. **Measure Re-ID** once the ONNX model and a dataset are available.
-8. **Run a 72 h soak** on the production hardware with real streams.
+3. **Decide the detector:** yolov8s / 960 px / conf 0.25 gives +9 recall points on held-out MOT17, at several times the CPU cost (§5). It's a GPU-box setting. **Resolve the AGPL licence first.**
+4. **Make fall v3 the default** (v1 detects 0/30, v3 20/30 with 0 false alarms), after one named person signs off per `FEATURE_STATUS.md`.
+5. **Ship `models/osnet_x1_0.onnx` with every install.** Without it, Re-ID is the colour fallback.
+6. **Run the GPU benchmarks** to size the 300-camera deployment.
+7. **Label 2–3 h of site footage** (falls staged safely, corridor traffic) and score detection, falls, loitering and running with `evaluation.score_events`. Public datasets can't stand in for the school's own cameras.
+8. **Measure cross-camera Re-ID** on two site cameras with a labelled hand-off.
+9. **Run a 72 h soak** on the production hardware with real streams.
 
 ## Reproduce
 ```
@@ -184,6 +270,8 @@ python -m evaluation.datasets.urfall download|rgb|labels --dest data/urfall
 python -m evaluation.run_benchmark --videos data/urfall/rgb --gt data/urfall/labels.csv --fps 30
 python -m evaluation.score_mot download|score --dest data/mot17
 python -m evaluation.perf_benchmark --video data/mot17/videos/MOT17-09.webm --cameras 1,2,4 [--batched]
+python -m evaluation.score_reid crops --backends fallback,onnx --onnx models/osnet_x1_0_msmt17.onnx
+python -m evaluation.score_reid e2e --backend onnx --seqs MOT17-05,MOT17-10,MOT17-11,MOT17-13
 # with a dev server on a scratch DB:
 python security/api_attack_test.py ; python security/api_smoke_test.py ; python security/api_e2e_test.py
 ```
